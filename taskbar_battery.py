@@ -16,6 +16,7 @@ import ctypes
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -172,7 +173,7 @@ def merge_mice(entries):
         for i, other in enumerate(merged):
             if kind == other[0] == "mouse" and (name == other[1] or device_id == other[3]):
                 # keep the one with a reading; charging means it is the cable
-                rank = lambda e: ("%" in e[2], e[3] not in mouse_asleep, e[2].endswith("+"))
+                rank = lambda e: ("%" in e[2], e[2].endswith("+"))
                 if rank(entry) > rank(other):
                     merged[i] = (kind, name, battery, device_id)
                 break
@@ -183,15 +184,12 @@ def merge_mice(entries):
 
 mouse_ok = {}      # pid -> (path, transaction) that answered
 mouse_failed = {}  # pid -> when to search again
-mouse_last = {}    # pid -> last level read
-mouse_asleep = set()  # ids showing a level read before the mouse fell asleep
 
 
 def mouse_battery(pid, info):
     """Battery text for a mouse of this vendor, or None if not reported."""
     if pid in mouse_ok and mouse_ok[pid][0] not in [d["path"] for d in info]:
         del mouse_ok[pid]  # plugged in again somewhere else: search from scratch
-        mouse_last.pop(pid, None)
     if pid not in mouse_ok:
         if time.time() < mouse_failed.get(pid, 0):
             return None
@@ -207,17 +205,11 @@ def mouse_battery(pid, info):
             return None
     # the way that worked is remembered, so a sleeping mouse is asked again every round
     path, transaction = mouse_ok[pid]
-    device_id = f"{MOUSE_VID:04x}:{pid:04x}"
     level = query_mouse(path, 0x80, transaction)
     if not level:
-        if pid not in mouse_last:
-            return None
-        mouse_asleep.add(device_id)
-        return f"{mouse_last[pid]} % z"  # z = asleep: it hardly uses battery meanwhile
-    mouse_asleep.discard(device_id)
-    mouse_last[pid] = round(level * 100 / 255)
+        return None  # asleep or switched off: asked again in the next round
     charging = query_mouse(path, 0x84, transaction) == 1
-    return f"{mouse_last[pid]} %" + (" +" if charging else "")
+    return f"{round(level * 100 / 255)} %" + (" +" if charging else "")
 
 
 def find_headsetcontrol():
@@ -291,6 +283,146 @@ def read_bluetooth():
 extras = {"headset": {}, "bluetooth": []}  # filled in the background
 
 
+# Wireless earbuds announce their battery over Bluetooth Low Energy, without pairing.
+# Message layout from a third party project (MIT), see THIRD_PARTY_LICENSES.txt
+EARBUDS_COMPANY = 0x004C
+EARBUDS_MODELS = {0x2002, 0x200F, 0x2013, 0x200E, 0x2014, 0x2024}
+EARBUDS_MIN_SIGNAL = -65   # dBm; weaker ones probably belong to someone else
+EARBUDS_KEEP = 120         # seconds shown after the last message
+EARBUDS_PART_KEEP = 30     # a part missing from the messages for this long is hidden
+earbuds_seen = {}          # model -> [time of the last message, {part: (percent, charging, time)}]
+
+
+def parse_earbuds(data):
+    """(model, left, right) from the manufacturer data, or None."""
+    if len(data) < 27 or data[0] != 0x07:
+        return None
+    model = data[3] | data[4] << 8
+    if model not in EARBUDS_MODELS:
+        return None
+    flipped = not data[5] & 0x20  # the pod that is talking decides the order
+    high, low = data[6] >> 4, data[6] & 15
+    left, right = (high, low) if flipped else (low, high)
+    charging = data[7] >> 4
+
+    def part(level, bit):
+        return (level * 10, bool(charging & bit)) if level <= 10 else (None, False)
+
+    return model, part(left, 2 if flipped else 1), part(right, 1 if flipped else 2)
+
+
+def paired_models(keys):
+    """Earbud models among the Bluetooth device keys Windows keeps for paired devices."""
+    found = set()
+    for key in keys:
+        match = re.search(r"VID&[0-9a-f]{4}004c_PID&([0-9a-f]{4})", key, re.IGNORECASE)
+        if match and int(match.group(1), 16) in EARBUDS_MODELS:
+            found.add(int(match.group(1), 16))
+    return found
+
+
+def address_of(instance):
+    """Bluetooth address inside the name of a device instance, or None."""
+    match = re.search(r"&([0-9A-F]{12})_C[0-9A-F]+$", instance, re.IGNORECASE)
+    return match.group(1) if match else None
+
+
+def read_paired_earbuds():
+    """{model: the name the device has in Windows, or None}."""
+    try:
+        import winreg
+    except ImportError:
+        return {}
+    local = winreg.HKEY_LOCAL_MACHINE
+    enum = r"SYSTEM\CurrentControlSet\Enum\BTHENUM"
+    names = r"SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices"
+
+    def subkeys(path):
+        try:
+            with winreg.OpenKey(local, path) as k:
+                return [winreg.EnumKey(k, i) for i in range(winreg.QueryInfoKey(k)[0])]
+        except OSError:
+            return []
+
+    def value(path, name):
+        try:
+            with winreg.OpenKey(local, path) as k:
+                return winreg.QueryValueEx(k, name)[0]
+        except OSError:
+            return None
+
+    def device_name(address):
+        raw = value(f"{names}\\{address.lower()}", "Name")
+        if isinstance(raw, bytes):
+            text = raw.split(b"\0")[0].decode("utf-8", "replace").strip()
+            if text:
+                return text
+        for instance in subkeys(f"{enum}\\Dev_{address}"):
+            text = value(f"{enum}\\Dev_{address}\\{instance}", "FriendlyName")
+            if text:
+                return text
+        return None
+
+    paired = {}
+    for key in subkeys(enum):
+        for model in paired_models([key]):
+            addresses = filter(None, map(address_of, subkeys(f"{enum}\\{key}")))
+            name = next(filter(None, map(device_name, addresses)), None)
+            paired[model] = name or paired.get(model)
+    return paired
+
+
+def earbuds_message(data, signal):
+    found = parse_earbuds(data) if signal >= EARBUDS_MIN_SIGNAL else None
+    if not found:
+        return
+    model, *levels = found
+    now = time.time()
+    seen = earbuds_seen.setdefault(model, [now, {}])
+    seen[0] = now
+    for part, (percent, charging) in enumerate(levels):
+        if percent is not None:
+            seen[1][part] = (percent, charging, now)
+
+
+def earbuds_entries():
+    entries = []
+    for model, name in sorted(read_paired_earbuds().items()):  # never other people's earbuds
+        last, parts = earbuds_seen.get(model, (0, {}))
+        heard = time.time() - last < EARBUDS_KEEP
+        levels = []
+        for part in range(2):
+            percent, charging, when = parts.get(part, (None, False, 0))
+            fresh = heard and last - when < EARBUDS_PART_KEEP
+            levels.append((percent, charging) if fresh else (None, False))
+        entries.append(("earbuds", name or "Wireless Earbuds", tuple(levels), f"earbuds:{model:04x}"))
+    return entries
+
+
+def start_earbuds_watcher(watcher=None):
+    """Returns the running watcher, or None without Bluetooth Low Energy."""
+    try:
+        from winrt.windows.devices.bluetooth.advertisement import (
+            BluetoothLEAdvertisementWatcher, BluetoothLEAdvertisementWatcherStatus)
+        if watcher and watcher.status == BluetoothLEAdvertisementWatcherStatus.STARTED:
+            return watcher
+
+        def received(_, args):
+            try:
+                for item in args.advertisement.manufacturer_data:
+                    if item.company_id == EARBUDS_COMPANY:
+                        earbuds_message(bytes(item.data), args.raw_signal_strength_in_dbm)
+            except (OSError, ValueError, TypeError):
+                pass
+
+        watcher = BluetoothLEAdvertisementWatcher()
+        watcher.add_received(received)
+        watcher.start()
+        return watcher
+    except (ImportError, OSError, RuntimeError):
+        return None
+
+
 def detect():
     """List of (kind, name, battery text, id)."""
     groups = {}
@@ -339,7 +471,7 @@ def detect():
             elif pid in MOUSE_PIDS:
                 battery = "no_reply"
         result.append((kind, name, battery, f"{vid:04x}:{pid:04x}"))
-    return merge_mice(result) + extras["bluetooth"]
+    return merge_mice(result) + extras["bluetooth"] + earbuds_entries()
 
 
 REGISTRY_KEY = r"Software\TaskbarBattery"  # options are stored here
@@ -416,8 +548,8 @@ SCALE = 4  # draw big, then shrink to smooth the edges
 
 
 def make_icon(kind, color, background):
-    """24x24 icon (bolt: 12x24, sleep: 16x24) with smooth edges."""
-    width = {"bolt": 12, "sleep": 16}.get(kind, 24)
+    """24x24 icon (bolt: 12x24) with smooth edges."""
+    width = 12 if kind == "bolt" else 24
     im = Image.new("RGBA", (width * 4 * SCALE, 24 * 4 * SCALE))
     d = ImageDraw.Draw(im)
     k = 4 * SCALE
@@ -448,9 +580,10 @@ def make_icon(kind, color, background):
         d.rectangle(p(5, 10, 13, 14), fill=color)
     elif kind == "bolt":
         d.polygon(p(7, 3, 1.5, 13.5, 5.5, 13.5, 4.5, 21, 10.5, 10, 6.5, 10), fill="#ffc933")
-    elif kind == "sleep":  # three z, each smaller and higher
-        for x, y, w, h, stroke in ((1, 12.5, 5, 5.5, 1.5), (7, 8.5, 4, 4.3, 1.2), (11.8, 5, 3, 3.5, 1)):
-            d.line(p(x, y, x + w, y, x, y + h, x + w, y + h), fill=color, width=round(stroke * k), joint="curve")
+    elif kind == "earbuds":
+        for cx, stem in ((7, 8), (17, 14)):
+            d.ellipse(p(cx - 4, 3, cx + 4, 11), fill=color)
+            d.rounded_rectangle(p(stem, 6, stem + 2.4, 21), radius=1.2 * k, fill=color)
     else:  # cross
         for line in (p(7.5, 7.5, 16.5, 16.5), p(16.5, 7.5, 7.5, 16.5)):
             d.line(line, fill="#ff4d4f", width=round(2.4 * k))
@@ -468,7 +601,7 @@ def visible(cfg, e):
     return cfg["visible_devices"].get(e[3], e[2] != "unavailable")  # default: only with battery
 
 
-KIND_ORDER = ("mouse", "headset", "keyboard", "other")
+KIND_ORDER = ("mouse", "headset", "earbuds", "keyboard", "other")
 
 
 def ordered(cfg, found):
@@ -523,7 +656,10 @@ TEXTS = {
     "none_found": ("No se detecta ninguno", "None detected", "Aucun détecté", "Keine gefunden", "Nessuno rilevato", "Nenhum detetado"),
     "nothing": ("Nada que mostrar", "Nothing to show", "Rien à afficher", "Nichts anzuzeigen", "Niente da mostrare", "Nada para mostrar"),
     "charging": ("cargando", "charging", "en charge", "lädt", "in carica", "a carregar"),
-    "asleep": ("en reposo", "asleep", "en veille", "im Ruhezustand", "in standby", "em repouso"),
+    "left": ("Izquierdo", "Left", "Gauche", "Links", "Sinistro", "Esquerdo"),
+    "right": ("Derecho", "Right", "Droit", "Rechts", "Destro", "Direito"),
+    "left_short": ("I", "L", "G", "L", "S", "E"),
+    "right_short": ("D", "R", "D", "R", "D", "D"),
     "not_detected": ("no detectado", "not detected", "non détecté", "nicht erkannt", "non rilevato", "não detetado"),
     "unavailable": ("batería no disponible", "battery not available", "batterie indisponible", "Akkustand nicht verfügbar", "batteria non disponibile", "bateria indisponível"),
     "no_reply": ("sin respuesta", "No data", "pas de réponse", "keine Antwort", "nessuna risposta", "sem resposta"),
@@ -549,7 +685,7 @@ TEXTS = {
 APP_NAME = "TaskbarBattery"
 AUTHOR = "juanmaboca"
 AUTHOR_URL = "https://github.com/juanmaboca"
-VERSION = "1.3"  # keep in step with setup.nsi and the release tag
+VERSION = "1.4"  # keep in step with setup.nsi and the release tag
 REPOSITORY = "juanmaboca/TaskbarBattery"
 INSTALLER = "TaskbarBattery-Setup.exe"
 UPDATE_PREFIX = "TaskbarBattery-update-"
@@ -708,8 +844,31 @@ def paint(c, found, color, background, cfg):
             x += 12
         previous = kind
         tag = f"e{len(texts)}"
+        if kind == "earbuds":
+            lines = [name]
+            for label, (percent, charging) in zip(("left", "right"), battery):
+                value = t("no_reply") if percent is None else f"{percent} %"
+                lines.append(f"{t(label)}: {value}" + (f" ({t('charging')})" if charging else ""))
+            texts[tag] = "\n".join(lines)
+            start = x
+            x = place(x, "earbuds", tag) + 4
+            for label, (percent, charging) in zip(("left_short", "right_short"), battery):
+                if cfg["show_percent"]:
+                    letter = t(label) + " "
+                    text = letter if percent is None else f"{letter}{percent}%"
+                    item = c.create_text(x, 16, text=text, anchor="w", fill=color,
+                                         font=("Segoe UI Semibold", 10), tags=tag)
+                    x = c.bbox(item)[2] + 1
+                    if percent is None:
+                        x = place(x, "cross", tag)
+                if charging:
+                    x = place(x, "bolt", tag)
+                x += 7 if cfg["show_percent"] else 1
+            area = c.create_rectangle(start, 0, x, 32, fill=background, outline="", tags=tag)
+            c.tag_lower(area)
+            continue
         if "%" in battery:
-            detail = battery.replace(" +", f" ({t('charging')})").replace(" z", f" ({t('asleep')})")
+            detail = battery.replace(" +", f" ({t('charging')})")
         else:
             detail = t(battery) if battery else ""
         detail = detail[:1].upper() + detail[1:]
@@ -723,8 +882,6 @@ def paint(c, found, color, background, cfg):
                 x = c.bbox(label_id)[2] + 1
             if battery.endswith("+"):
                 x = place(x, "bolt", tag)
-            if battery.endswith(" z"):
-                x = place(x + 2, "sleep", tag)
             x += 6
         elif cfg["show_percent"]:
             x = place(x - 4, "cross", tag) + 4
@@ -789,7 +946,9 @@ def main():
 
     def read_extras_loop():  # slow tasks, kept apart
         last_bt = 0
+        watcher = None
         while True:
+            watcher = start_earbuds_watcher(watcher)
             extras["headset"] = read_headsetcontrol()
             if wake_extras.is_set() or time.time() - last_bt > 60:
                 wake_extras.clear()
