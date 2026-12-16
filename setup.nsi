@@ -10,7 +10,7 @@ Var BtnW
 Var BtnH
 !define NOMBRE "TaskbarBattery"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\TaskbarBattery"
-!define VERSION "1.5"
+!define VERSION "1.5.0"
 Name "${NOMBRE} ${VERSION}"
 BrandingText "TaskbarBattery ${VERSION} · juanmaboca"
 VIProductVersion "1.5.0.0"
