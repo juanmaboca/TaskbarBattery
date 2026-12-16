@@ -38,7 +38,7 @@ Python muss nicht installiert werden.
 ## Kompatibilität
 Jeder Hersteller meldet den Akkustand anders, und diese App wurde nicht mit vielen Marken getestet. Wenn der Akkustand einer bestimmten Marke nicht angezeigt wird, hinterlasse gern einen Kommentar oder ein Issue.
 
-Getestet mit HyperX, Razer und MCHOSE. [Vollständige Liste ansehen](COMPATIBILITY.md).
+Getestet mit HyperX, Razer, MCHOSE, Redragon und anderen. [Vollständige Liste ansehen](COMPATIBILITY.md).
 
 Zwei Geräte genau desselben Modells erscheinen als eines.
 

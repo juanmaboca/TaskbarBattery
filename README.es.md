@@ -39,7 +39,7 @@ No es necesario instalar Python.
 ## Compatibilidad
 Cada fabricante comunica la batería de forma distinta y esta aplicación no se ha probado con muchas marcas de periféricos. Si no puedes ver la batería de una marca en concreto, te invito a que dejes un comentario o incidencia.
 
-Probado con HyperX, Razer y MCHOSE. [Ver la lista completa](COMPATIBILITY.md).
+Probado con HyperX, Razer, MCHOSE, Redragon y otras. [Ver la lista completa](COMPATIBILITY.md).
 
 Dos aparatos del mismo modelo exacto aparecen como uno solo.
 
