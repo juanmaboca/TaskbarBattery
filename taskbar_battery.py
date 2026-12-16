@@ -1,0 +1,850 @@
+"""TaskbarBattery: connected peripherals and their battery level (Windows).
+
+Created by juanmaboca with the help of Claude.
+https://github.com/juanmaboca
+Copyright (c) 2026 juanmaboca. MIT License.
+"""
+import os as _os
+import sys as _sys
+
+_base = _os.path.dirname(_sys.executable)
+if _os.path.isdir(_os.path.join(_base, "Library", "bin")):  # Python bundled with the app
+    _os.add_dll_directory(_os.path.join(_base, "Library", "bin"))
+    _os.environ["TCL_LIBRARY"] = _os.path.join(_base, "Library", "lib", "tcl8.6")
+    _os.environ["TK_LIBRARY"] = _os.path.join(_base, "Library", "lib", "tk8.6")
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+import webbrowser
+from tkinter import messagebox
+
+try:
+    import hid
+    from PIL import Image, ImageDraw, ImageTk
+except ImportError:  # first run: install the libraries
+    try:
+        subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "hidapi", "pillow"],
+                       check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        import hid
+        from PIL import Image, ImageDraw, ImageTk
+    except Exception as e:
+        tk.Tk().withdraw()
+        messagebox.showerror("TaskbarBattery", f"Could not install the requirements:\n{e}")
+        sys.exit(1)
+
+HEADSET_VID = 0x03F0
+HEADSET_PIDS = {0x06BE, 0x02CC}  # supported wireless headset
+
+
+def read_headset(path, command=0x06):
+    """command 0x06 = battery, 0x48 = charging. None if there is no reply."""
+    dev = hid.device()
+    try:
+        dev.open_path(path)
+        packet = [0x0C, 0x02, 0x03, 0x01, 0x00, command]
+        dev.write(packet + [0] * (64 - len(packet)))
+        for _ in range(10):  # other messages may arrive first
+            r = dev.read(64, 300)
+            if len(r) > 6 and r[0] == 0x0C and r[5] == command:
+                return r[6] if r[6] <= 100 else None
+    except (OSError, ValueError):
+        return None
+    finally:
+        dev.close()
+    return None
+
+
+MOUSE_VID = 0x1532
+MOUSE_PIDS = {0x00C4, 0x00C5}  # supported mouse: cable and receiver
+
+
+def query_mouse(path, command, transaction=0x1F):
+    """90-byte feature report. Returns the value or None."""
+    report = [0] * 90
+    report[1] = transaction  # depends on the model
+    report[5], report[6], report[7] = 0x02, 0x07, command
+    for byte in report[2:88]:
+        report[88] ^= byte
+    dev = hid.device()
+    try:
+        dev.open_path(path)
+        if dev.send_feature_report([0] + report) < 0:
+            return None
+        for _ in range(5):
+            time.sleep(0.1)
+            r = dev.get_feature_report(0, 91)
+            if len(r) >= 91 and r[1] == 0x02 and r[7] == 0x07 and r[8] == command:
+                return r[10]
+    except (OSError, ValueError):
+        return None
+    finally:
+        dev.close()
+    return None
+
+
+KINDS = (("mouse", "Ratón"), ("keyboard", "Teclado"), ("headset", "Cascos"), ("other", "Otro"))
+KEYWORDS = (("headset", ("headset", "headphone", "auricular")),
+            ("keyboard", ("keyboard", "keyboard")),
+            ("mouse", ("mouse", "mouse")))
+
+
+def classify(name, usages):
+    n = name.lower()
+    for kind, words in KEYWORDS:
+        if any(p in n for p in words):
+            return kind
+    if (1, 2) in usages:
+        return "mouse"
+    if (1, 6) in usages:
+        return "keyboard"
+    return None
+
+
+mouse_ok = {}     # pid -> (path, transaction) that answered
+mouse_failed = {}  # pid -> when to try again
+
+
+def mouse_battery(pid, info):
+    """Battery text for mice of this vendor, or None if not reported."""
+    if pid not in mouse_ok:
+        if time.time() < mouse_failed.get(pid, 0):
+            return None
+        for transaction in (0x1F, 0x3F, 0xFF):
+            for d in info:
+                if query_mouse(d["path"], 0x80, transaction):
+                    mouse_ok[pid] = (d["path"], transaction)
+                    break
+            if pid in mouse_ok:
+                break
+        else:
+            mouse_failed[pid] = time.time() + 30
+            return None
+    path, transaction = mouse_ok[pid]
+    level = query_mouse(path, 0x80, transaction)
+    if not level:
+        del mouse_ok[pid]
+        return None
+    charging = query_mouse(path, 0x84, transaction) == 1
+    return f"{round(level * 100 / 255)} %" + (" +" if charging else "")
+
+
+def find_headsetcontrol():
+    folders = [getattr(sys, "_MEIPASS", ""), os.path.dirname(os.path.abspath(sys.argv[0]))]
+    for c in folders:
+        path = os.path.join(c, "headsetcontrol.exe")
+        if c and os.path.isfile(path):
+            return path
+    return None
+
+
+def read_headsetcontrol():
+    """Other headsets. Returns {(vid, pid): (name, battery)}."""
+    exe = find_headsetcontrol()
+    if not exe:
+        return {}
+    try:
+        output = subprocess.run([exe, "-o", "json"], capture_output=True, text=True, timeout=5,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        headsets = {}
+        for d in json.loads(output).get("devices", []):
+            b = d.get("battery", {})
+            level, state = b.get("level", -1), b.get("status", "")
+            if level >= 0:
+                text = f"{level} %" + (" +" if state == "BATTERY_CHARGING" else "")
+            else:
+                text = "no_reply"
+            key = (int(d["id_vendor"], 16), int(d["id_product"], 16))
+            headsets[key] = (d.get("device") or d.get("product") or "Cascos", text)
+        return headsets
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return {}
+
+
+BLUETOOTH_QUERY = r"""
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue |
+  Where-Object { $_.InstanceId -like 'BTH*' } | ForEach-Object {
+    $p = Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName '{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2','{83DA6326-97A6-4088-9453-A1923F573B29} 15'
+    $nivel = $p[0].Data
+    if ($nivel -ne $null -and $p[1].Data -ne $false) { "$($_.InstanceId)`t$($_.FriendlyName)`t$nivel" }
+  }
+"""
+
+
+def read_bluetooth():
+    """Bluetooth devices whose battery Windows already knows."""
+    if sys.platform != "win32":
+        return []
+    try:
+        output = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", BLUETOOTH_QUERY],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=40,
+            creationflags=subprocess.CREATE_NO_WINDOW).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    items = {}
+    for line in output.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3 or not parts[2].isdigit():
+            continue
+        instance, name, level = parts
+        name = name.replace(" Hands-Free AG", "").replace(" Hands-Free", "")
+        kind = classify(name, set())
+        if kind is None:  # hands-free profile = headset
+            kind = "headset" if "111e" in instance.lower() else "other"
+        items[name] = (kind, name, f"{level} %", f"bt:{name}")
+    return list(items.values())
+
+
+extras = {"headset": {}, "bluetooth": []}  # filled in the background
+
+
+def detect():
+    """List of (kind, name, battery text, id)."""
+    groups = {}
+    for d in hid.enumerate():
+        g = groups.setdefault((d["vendor_id"], d["product_id"]), {"name": "", "info": []})
+        g["name"] = g["name"] or d["product_string"] or ""
+        g["info"].append(d)
+    result = []
+    for (vid, pid), g in groups.items():
+        name = g["name"]
+        other = extras["headset"].get((vid, pid))
+        if other and not (vid == HEADSET_VID and pid in HEADSET_PIDS):
+            result.append(("headset", name or other[0], other[1], f"{vid:04x}:{pid:04x}"))
+            continue
+        if not name:  # unnamed virtual entries
+            continue
+        kind = classify(name, {(d["usage_page"], d["usage"]) for d in g["info"]})
+        if vid == HEADSET_VID and pid in HEADSET_PIDS:
+            kind = "headset"
+        if kind is None:
+            continue
+        battery = "unavailable"
+        if vid == HEADSET_VID and pid in HEADSET_PIDS:
+            battery = "no_reply"
+            for d in g["info"]:
+                if d["usage_page"] == 0x01C0 and d["usage"] == 1:
+                    percent_var = read_headset(d["path"])
+                    if percent_var is not None:
+                        battery = f"{percent_var} %"
+                        if read_headset(d["path"], 0x48) == 1:
+                            battery += " +"  # + = charging
+        elif vid == MOUSE_VID:
+            mouse_level = mouse_battery(pid, g["info"])
+            if mouse_level:
+                battery = mouse_level
+            elif pid in MOUSE_PIDS:
+                battery = "no_reply"
+        result.append((kind, name, battery, f"{vid:04x}:{pid:04x}"))
+    return result + extras["bluetooth"]
+
+
+REGISTRY_KEY = r"Software\TaskbarBattery"  # options are stored here
+DEFAULTS = {"visible_devices": {}, "show_percent": True}
+
+
+def load_config():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REGISTRY_KEY) as k:
+            return {**DEFAULTS, **json.loads(winreg.QueryValueEx(k, "options")[0])}
+    except (ImportError, OSError, ValueError, TypeError):
+        return {"visible_devices": {}, "show_percent": True}
+
+
+def save_config(cfg):
+    try:
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, REGISTRY_KEY) as k:
+            winreg.SetValueEx(k, "options", 0, winreg.REG_SZ, json.dumps(cfg))
+    except (ImportError, OSError):
+        pass
+
+
+def taskbar_color(x, y, light):
+    """Actual taskbar color at that screen point."""
+    fallback = "#eeeeee" if light else "#202020"
+    if sys.platform != "win32":
+        return fallback
+    u = ctypes.windll.user32
+    dc = u.GetDC(0)
+    c = ctypes.windll.gdi32.GetPixel(dc, x, y)
+    u.ReleaseDC(0, dc)
+    if c in (-1, 0xFFFFFFFF):
+        return fallback
+    return "#%02x%02x%02x" % (c & 255, (c >> 8) & 255, (c >> 16) & 255)
+
+
+def is_light_theme():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            return winreg.QueryValueEx(k, "SystemUsesLightTheme")[0] == 1
+    except (ImportError, OSError):
+        return False
+
+
+def taskbar_rects():
+    """Rectangles of the taskbar and of the area that starts at the ^ arrow."""
+    u = ctypes.windll.user32
+    bar = u.FindWindowW("Shell_TrayWnd", None)
+    tray = u.FindWindowExW(bar, None, "TrayNotifyWnd", None)
+    r1, r2 = ctypes.wintypes.RECT(), ctypes.wintypes.RECT()
+    u.GetWindowRect(bar, ctypes.byref(r1))
+    u.GetWindowRect(tray, ctypes.byref(r2))
+    return r1, r2
+
+
+def is_fullscreen(own):
+    u = ctypes.windll.user32
+    v = u.GetForegroundWindow()
+    window_class = ctypes.create_unicode_buffer(64)
+    u.GetClassNameW(v, window_class, 64)
+    if v == own or window_class.value in ("Progman", "WorkerW", "Shell_TrayWnd"):
+        return False
+    r = ctypes.wintypes.RECT()
+    u.GetWindowRect(v, ctypes.byref(r))
+    return (r.left <= 0 and r.top <= 0 and r.right >= u.GetSystemMetrics(0)
+            and r.bottom >= u.GetSystemMetrics(1))
+
+
+SCALE = 4  # draw big, then shrink to smooth the edges
+
+
+def make_icon(kind, color, background):
+    """24x24 icon (bolt: 12x24) with smooth edges."""
+    width = 12 if kind == "bolt" else 24
+    im = Image.new("RGBA", (width * 4 * SCALE, 24 * 4 * SCALE))
+    d = ImageDraw.Draw(im)
+    k = 4 * SCALE
+
+    def p(*v):
+        return [n * k for n in v]
+
+    g = round(1.8 * k)  # stroke width
+    if kind == "mouse":
+        d.rounded_rectangle(p(5.5, 2, 18.5, 22), radius=6.5 * k, outline=color, width=g)
+        d.rounded_rectangle(p(11, 5.5, 13, 10.5), radius=k, fill=color)
+    elif kind == "headset":
+        d.arc(p(3, 3, 21, 23), 180, 360, fill=color, width=g)
+        d.line(p(3.9, 12.5, 3.9, 16), fill=color, width=g)
+        d.line(p(20.1, 12.5, 20.1, 16), fill=color, width=g)
+        d.rounded_rectangle(p(3, 13, 8.5, 21.5), radius=2.4 * k, fill=color)
+        d.rounded_rectangle(p(15.5, 13, 21, 21.5), radius=2.4 * k, fill=color)
+    elif kind == "keyboard":
+        d.rounded_rectangle(p(2, 6, 22, 18), radius=2.5 * k, outline=color, width=g)
+        for x in (6, 10, 14, 18):
+            d.ellipse(p(x - 1, 9, x + 1, 11), fill=color)
+        d.line(p(8, 14.5, 16, 14.5), fill=color, width=g)
+    elif kind == "other":  # Bluetooth symbol
+        d.line(p(7, 7, 17, 17, 12, 21, 12, 3, 17, 7, 7, 17), fill=color, width=g, joint="curve")
+    elif kind == "battery":
+        d.rounded_rectangle(p(2, 7, 19, 17), radius=2.5 * k, outline=color, width=g)
+        d.rounded_rectangle(p(20, 10, 22.5, 14), radius=k, fill=color)
+        d.rectangle(p(5, 10, 13, 14), fill=color)
+    elif kind == "bolt":
+        d.polygon(p(7, 3, 1.5, 13.5, 5.5, 13.5, 4.5, 21, 10.5, 10, 6.5, 10), fill="#ffc933")
+    else:  # cross
+        for line in (p(7.5, 7.5, 16.5, 16.5), p(16.5, 7.5, 7.5, 16.5)):
+            d.line(line, fill="#ff4d4f", width=round(2.4 * k))
+            for x, y in (line[:2], line[2:]):
+                r = 1.2 * k
+                d.ellipse([x - r, y - r, x + r, y + r], fill="#ff4d4f")
+    im = im.resize((width, 24), Image.LANCZOS)
+    # blend with the taskbar color
+    base = Image.new("RGBA", im.size, background)
+    base.alpha_composite(im)
+    return base.convert("RGB")
+
+
+def visible(cfg, e):
+    return cfg["visible_devices"].get(e[3], e[0] != "keyboard")
+
+
+def round_corners(window):
+    """Rounded corners like Windows 11."""
+    window.update_idletasks()
+    if sys.platform == "win32":
+        h = ctypes.windll.user32.GetAncestor(window.winfo_id(), 2)
+        v = ctypes.c_int(3)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(h, 33, ctypes.byref(v), 4)
+
+
+def refresh_icon(color, background):
+    k = 4
+    im = Image.new("RGB", (18 * k, 18 * k), background)
+    d = ImageDraw.Draw(im)
+    d.arc([3 * k, 3 * k, 15 * k, 15 * k], 20, 320, fill=color, width=2 * k - 2)
+    d.polygon([11 * k, 6.5 * k, 16 * k, 7 * k, 15.5 * k, 2 * k], fill=color)
+    return im.resize((18, 18), Image.LANCZOS)
+
+
+LANGUAGES = {"es": "Español", "en": "English", "fr": "Français",
+             "de": "Deutsch", "it": "Italiano", "pt": "Português"}
+# orden: es, en, fr, de, it, pt
+TEXTS = {
+    "created_by": ("Creado por", "Created by", "Créé par", "Erstellt von", "Creato da", "Criado por"),
+    "customize": ("Personalizar", "Customize", "Personnaliser", "Anpassen", "Personalizza", "Personalizar"),
+    "exit": ("Salir", "Exit", "Quitter", "Beenden", "Esci", "Sair"),
+    "peripherals": ("Periféricos", "Peripherals", "Périphériques", "Geräte", "Periferiche", "Periféricos"),
+    "show_percent": ("Mostrar porcentaje", "Show percentage", "Afficher le pourcentage", "Prozent anzeigen", "Mostra percentuale", "Mostrar percentagem"),
+    "none_found": ("No se detecta ninguno", "None detected", "Aucun détecté", "Keine gefunden", "Nessuno rilevato", "Nenhum detetado"),
+    "nothing": ("Nada que mostrar", "Nothing to show", "Rien à afficher", "Nichts anzuzeigen", "Niente da mostrare", "Nada para mostrar"),
+    "charging": ("cargando", "charging", "en charge", "lädt", "in carica", "a carregar"),
+    "not_detected": ("no detectado", "not detected", "non détecté", "nicht erkannt", "non rilevato", "não detetado"),
+    "unavailable": ("batería no disponible", "battery not available", "batterie indisponible", "Akkustand nicht verfügbar", "batteria non disponibile", "bateria indisponível"),
+    "no_reply": ("sin respuesta", "No data", "pas de réponse", "keine Antwort", "nessuna risposta", "sem resposta"),
+    "mouse": ("Ratón", "Mouse", "Souris", "Maus", "Mouse", "Rato"),
+    "keyboard": ("Teclado", "Keyboard", "Clavier", "Tastatur", "Tastiera", "Teclado"),
+    "headset": ("Cascos", "Headset", "Casque", "Headset", "Cuffie", "Auscultadores"),
+    "other": ("Otro", "Other", "Autre", "Sonstiges", "Altro", "Outro"),
+    "settings": ("Ajustes", "Settings", "Paramètres", "Einstellungen", "Impostazioni", "Definições"),
+    "language": ("Idioma", "Language", "Langue", "Sprache", "Lingua", "Idioma"),
+    "autostart": ("Iniciar con Windows", "Start with Windows", "Lancer avec Windows", "Mit Windows starten", "Avvia con Windows", "Iniciar com o Windows"),
+}
+APP_NAME = "TaskbarBattery"
+AUTHOR = "juanmaboca"
+AUTHOR_URL = "https://github.com/juanmaboca"
+current_language = "en"
+
+
+def t(key):
+    return TEXTS[key][list(LANGUAGES).index(current_language)]
+
+
+def default_language():
+    """El elegido al instalar; si no, el de Windows."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REGISTRY_KEY) as k:
+            code = winreg.QueryValueEx(k, "installer_language")[0]
+            if code in LANGUAGES:
+                return code
+    except (ImportError, OSError):
+        pass
+    if sys.platform == "win32":
+        primary = ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF
+        return {0x0A: "es", 0x0C: "fr", 0x07: "de", 0x10: "it", 0x16: "pt"}.get(primary, "en")
+    return "en"
+
+
+def flag_icon(code):
+    """Bandera pequeña dibujada (Windows no muestra las banderas emoji)."""
+    im = Image.new("RGB", (240, 160), "white")
+    d = ImageDraw.Draw(im)
+    box = lambda color, *xy: d.rectangle(xy, fill=color)
+    if code == "es":
+        box("#aa151b", 0, 0, 240, 160); box("#f1bf00", 0, 40, 240, 119)
+    elif code == "fr":
+        box("#002395", 0, 0, 79, 160); box("#ed2939", 160, 0, 240, 160)
+    elif code == "it":
+        box("#009246", 0, 0, 79, 160); box("#ce2b37", 160, 0, 240, 160)
+    elif code == "de":
+        box("#000000", 0, 0, 240, 53); box("#dd0000", 0, 54, 240, 106); box("#ffce00", 0, 107, 240, 160)
+    elif code == "pt":
+        box("#006600", 0, 0, 95, 160); box("#ff0000", 96, 0, 240, 160)
+        d.ellipse([66, 50, 126, 110], fill="#ffcc00")
+        d.ellipse([80, 64, 112, 96], fill="#ffffff")
+    else:  # en: bandera britanica
+        box("#012169", 0, 0, 240, 160)
+        for color, w in (("white", 34), ("#c8102e", 14)):
+            d.line([0, 0, 240, 160], fill=color, width=w)
+            d.line([0, 160, 240, 0], fill=color, width=w)
+        box("white", 94, 0, 146, 160); box("white", 0, 54, 240, 106)
+        box("#c8102e", 104, 0, 136, 160); box("#c8102e", 0, 64, 240, 96)
+    d.rectangle([0, 0, 239, 159], outline="#888888", width=6)
+    return im.resize((24, 16), Image.LANCZOS)
+
+
+def autostart_path():
+    return os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu",
+                        "Programs", "Startup", APP_NAME + ".lnk")
+
+
+def set_autostart(enabled):
+    path = autostart_path()
+    if not enabled:
+        if os.path.exists(path):
+            os.remove(path)
+        return
+    script = os.path.abspath(sys.argv[0])
+    env = {**os.environ, "BM_LINK": path, "BM_TARGET": sys.executable, "BM_ARGS": f'"{script}"',
+           "BM_ICON": os.path.join(os.path.dirname(script), "bolt.ico")}
+    code = ("$a=(New-Object -ComObject WScript.Shell).CreateShortcut($env:BM_LINK);"
+            "$a.TargetPath=$env:BM_TARGET;$a.Arguments=$env:BM_ARGS;"
+            "if(Test-Path $env:BM_ICON){$a.IconLocation=$env:BM_ICON};$a.Save()")
+    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", code], env=env,
+                   check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def paint(c, found, color, background, cfg):
+    """Draws the chosen items. Returns (width, tooltip text of each item)."""
+    c.delete("all")
+    c.config(bg=background)
+    c.images = []  # tkinter needs the references to be kept
+
+    def place(x, kind, tag):
+        photo = ImageTk.PhotoImage(make_icon(kind, color, background), master=c)
+        c.images.append(photo)
+        c.create_image(x, 16, image=photo, anchor="w", tags=tag)
+        return x + photo.width()
+
+    texts = {}
+    x = 6
+    for kind in ("mouse", "headset", "keyboard", "other"):
+        all_of_kind = [e for e in found if e[0] == kind]
+        items_list = [e for e in all_of_kind if visible(cfg, e)]
+        if not items_list:
+            continue
+        if texts:
+            c.create_line(x + 2, 8, x + 2, 24, fill="#777777")
+            x += 12
+        for _, name, battery, _id in items_list:
+            tag = f"e{len(texts)}"
+            if "%" in battery:
+                detail = battery.replace(" +", f" ({t('charging')})")
+            else:
+                detail = t(battery) if battery else ""
+            detail = detail[:1].upper() + detail[1:]
+            texts[tag] = f"{name}\n{detail}" if detail else name
+            start = x
+            x = place(x, kind, tag) + 4
+            if "%" in battery:
+                if cfg["show_percent"]:
+                    label_id = c.create_text(x, 16, text=battery.split()[0] + "%", anchor="w",
+                                      fill=color, font=("Segoe UI Semibold", 10), tags=tag)
+                    x = c.bbox(label_id)[2] + 1
+                if battery.endswith("+"):
+                    x = place(x, "bolt", tag)
+                x += 6
+            elif cfg["show_percent"]:
+                x = place(x - 4, "cross", tag) + 4
+            else:
+                x += 4
+            # hit area behind, so hover does not require touching a line
+            area = c.create_rectangle(start, 0, x, 32, fill=background, outline="", tags=tag)
+            c.tag_lower(area)
+    if not texts:  # nothing selected: leave something to right-click
+        x = place(x, "battery", "e0") + 6
+        texts["e0"] = t("nothing")
+    return x, texts
+
+
+def already_running():
+    """True if another copy holds the lock. Windows releases it when the app closes."""
+    if sys.platform != "win32":
+        return False
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    already_running.lock = kernel.CreateMutexW(None, False, "TaskbarBattery_single_instance")
+    return ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
+
+
+def main():
+    if already_running():
+        return
+    windows = sys.platform == "win32"
+    if windows:
+        import ctypes.wintypes
+        ctypes.windll.user32.SetProcessDPIAware()
+    window = tk.Tk()
+    window.overrideredirect(True)
+    window.attributes("-topmost", True)
+    canvas = tk.Canvas(window, height=32, width=200, highlightthickness=0)
+    canvas.pack()
+    global current_language
+    icon_file = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "bolt.ico")
+    if windows and os.path.isfile(icon_file):
+        window.iconbitmap(default=icon_file)
+    cfg = load_config()
+    hit_window = tk.Toplevel(window)
+    hit_window.overrideredirect(True)
+    hit_window.attributes("-topmost", True)
+    hit_window.attributes("-alpha", 0.01)
+    state = {"width": 200, "texts": {}, "background": None, "painted": None,
+              "devices": [], "tooltip": None, "pending": None, "hover": None, "options": None}
+    wake = threading.Event()
+    current_language = cfg.get("language") or default_language()
+    if current_language not in LANGUAGES:
+        current_language = "en"
+
+    def read_loop():  # in the background so the window does not freeze
+        while True:
+            try:
+                state["devices"] = detect()
+            except (OSError, ValueError):
+                pass
+            wake.wait(1)
+            wake.clear()
+
+    wake_extras = threading.Event()
+
+    def read_extras_loop():  # slow tasks, kept apart
+        last_bt = 0
+        while True:
+            extras["headset"] = read_headsetcontrol()
+            if wake_extras.is_set() or time.time() - last_bt > 60:
+                wake_extras.clear()
+                extras["bluetooth"] = read_bluetooth()
+                last_bt = time.time()
+            wake_extras.wait(10)
+
+    def hide_tooltip():
+        if state["pending"]:
+            window.after_cancel(state["pending"])
+            state["pending"] = None
+        if state["tooltip"]:
+            state["tooltip"].destroy()
+            state["tooltip"] = None
+
+    def fade_in(a, x, y, step=1):
+        if a.winfo_exists() and step <= 8:  # fades in while sliding up
+            a.attributes("-alpha", step / 8)
+            a.geometry(f"+{x}+{y + 8 - step}")
+            window.after(16, fade_in, a, x, y, step + 1)
+
+    def show_tooltip(animate=True):
+        hide_tooltip()
+        tag = state["hover"]
+        box = canvas.bbox(tag) if tag else None
+        if not box:
+            return
+        a = tk.Toplevel(window)
+        a.overrideredirect(True)
+        a.attributes("-topmost", True)
+        a.attributes("-alpha", 0.0 if animate else 1.0)
+        light = is_light_theme()
+        tk.Label(a, text=state["texts"].get(tag, ""), bg="#f9f9f9" if light else "#2c2c2c",
+                 fg="#1a1a1a" if light else "#ffffff", font=("Segoe UI", 9), padx=10, pady=6,
+                 justify="center").pack()
+        round_corners(a)
+        center = canvas.winfo_rootx() + (box[0] + box[2]) // 2
+        x = min(center - a.winfo_reqwidth() // 2, a.winfo_screenwidth() - a.winfo_reqwidth() - 4)
+        y = canvas.winfo_rooty() - a.winfo_reqheight() - 10
+        a.geometry(f"+{x}+{y}")
+        state["tooltip"] = a
+        if animate:
+            fade_in(a, x, y)
+
+    def on_motion(e):
+        new_tag = None
+        for item in canvas.find_overlapping(e.x, e.y, e.x, e.y):
+            for t in canvas.gettags(item):
+                if t in state["texts"]:
+                    new_tag = t
+        if new_tag != state["hover"]:
+            state["hover"] = new_tag
+            hide_tooltip()
+            if new_tag:  # delay before showing, like Windows
+                state["pending"] = window.after(400, show_tooltip)
+
+    def on_leave(_):
+        state["hover"] = None
+        hide_tooltip()
+
+    def refresh():
+        light = is_light_theme()
+        color = "#000000" if light else "#ffffff"
+        background = state["background"] or taskbar_color(0, 0, light)
+        if windows and canvas.winfo_viewable():  # sample a pixel next to the block
+            background = taskbar_color(window.winfo_x() - 3, window.winfo_y() + 16, light)
+        elif not windows:
+            background = taskbar_color(0, 0, light)
+        state["background"] = background
+        snapshot = (color, background, list(state["devices"]), json.dumps(cfg, sort_keys=True))
+        if snapshot != state["painted"]:  # redraw only when something changes
+            state["painted"] = snapshot
+            if windows:  # pixels in the taskbar color become transparent
+                window.attributes("-transparentcolor", background)
+            hit_window.config(bg=background)  # same color as the taskbar, so it cannot be seen
+            state["width"], state["texts"] = paint(canvas, state["devices"], color, background, cfg)
+            canvas.config(width=state["width"])
+            window.config(bg=background)  # any leftover area is transparent too
+            if windows and window.winfo_viewable():
+                position()  # resize the window together with the drawing
+            if state["tooltip"]:
+                show_tooltip(animate=False)
+        window.after(200, refresh)
+
+    def force_update():
+        mouse_failed.clear()
+        wake_extras.set()
+        wake.set()
+
+    def open_settings():
+        if state["options"] and state["options"].winfo_exists():
+            state["options"].lift()
+            return
+        o = state["options"] = tk.Toplevel(window)
+        o.withdraw()
+        o.title(t("customize"))
+        o.attributes("-topmost", True)
+        o.resizable(False, False)
+        frame = tk.Frame(o, padx=18, pady=12)
+        frame.pack()
+        header = tk.Frame(frame)
+        header.pack(fill="x")
+        tk.Label(header, text=t("peripherals"), font=("Segoe UI Semibold", 10)).pack(side="left")
+        window_color = "#%02x%02x%02x" % tuple(c // 256 for c in o.winfo_rgb(o.cget("bg")))
+        photo = ImageTk.PhotoImage(refresh_icon("#1a1a1a", window_color), master=o)
+        button = tk.Button(header, image=photo, command=force_update, relief="flat", bd=0,
+                           highlightthickness=0, bg=window_color, activebackground=window_color)
+        button.image = photo
+        button.pack(side="right", padx=(30, 0))
+        items_list = tk.Frame(frame)
+        items_list.pack(fill="x", pady=6)
+
+        def toggle_device(device_id, v):
+            cfg["visible_devices"][device_id] = v.get()
+            save_config(cfg)
+
+        def toggle_percent():
+            cfg["show_percent"] = percent_var.get()
+            save_config(cfg)
+
+        percent_var = tk.BooleanVar(o, cfg["show_percent"])
+        tk.Checkbutton(frame, text=t("show_percent"), variable=percent_var,
+                       command=toggle_percent).pack(anchor="w")
+
+        def place_above():
+            o.update_idletasks()
+            right = window.winfo_x() + window.winfo_width()
+            x = max(0, right - o.winfo_reqwidth())
+            y = max(0, window.winfo_y() - o.winfo_reqheight() - 45)  # 45: title bar
+            o.geometry(f"+{x}+{y}")
+
+        def fill_list(previous=None):
+            if not o.winfo_exists():
+                return
+            current = [(e[1], e[3], visible(cfg, e)) for e in state["devices"]]
+            if current != previous:  # something was plugged or unplugged
+                for child in items_list.winfo_children():
+                    child.destroy()
+                for name, device_id, checked in current:
+                    v = tk.BooleanVar(o, checked)
+                    tk.Checkbutton(items_list, text=name, variable=v,
+                                   command=lambda i=device_id, v=v: toggle_device(i, v)).pack(anchor="w")
+                if not current:
+                    tk.Label(items_list, text=t("none_found")).pack(anchor="w")
+                place_above()
+            o.after(500, fill_list, current)
+
+        fill_list()
+        o.deiconify()
+
+    def open_preferences():
+        previous = state.get("preferences")
+        if previous and previous.winfo_exists():
+            previous.lift()
+            return
+        p = state["preferences"] = tk.Toplevel(window)
+        p.title(t("settings"))
+        p.attributes("-topmost", True)
+        p.resizable(False, False)
+        frame = tk.Frame(p, padx=18, pady=12)
+        frame.pack()
+        tk.Label(frame, text=t("language"), font=("Segoe UI Semibold", 10)).pack(anchor="w")
+        choice = tk.StringVar(p, current_language)
+        p.flags = {code: ImageTk.PhotoImage(flag_icon(code), master=p) for code in LANGUAGES}
+        selector = tk.Menubutton(frame, text="  " + LANGUAGES[current_language] + "   \u25be",
+                                 image=p.flags[current_language], compound="left", relief="flat",
+                                 bd=0, highlightthickness=0, padx=10, pady=5, anchor="w", width=180)
+        options = tk.Menu(selector, tearoff=0)
+        # English first; LANGUAGES keeps the order used by TEXTS
+        for code, label in sorted(LANGUAGES.items(), key=lambda item: item[0] != "en"):
+            options.add_radiobutton(label="  " + label, image=p.flags[code], compound="left",
+                                    value=code, variable=choice,
+                                    command=lambda: change_language(choice.get()))
+        selector.config(menu=options)
+        selector.pack(anchor="w", pady=(4, 0))
+        auto = tk.BooleanVar(p, os.path.exists(autostart_path()))
+
+        def toggle_autostart():
+            try:
+                set_autostart(auto.get())
+            except (OSError, subprocess.SubprocessError):
+                auto.set(os.path.exists(autostart_path()))
+
+        tk.Checkbutton(frame, text=t("autostart"), variable=auto,
+                       command=toggle_autostart).pack(anchor="w", pady=(10, 0))
+        credit = tk.Label(frame, text=f"{t('created_by')} {AUTHOR}", fg="#0067c0",
+                          cursor="hand2", font=("Segoe UI", 9, "underline"))
+        credit.pack(anchor="w", pady=(12, 0))
+        credit.bind("<Button-1>", lambda _: webbrowser.open(AUTHOR_URL))
+        p.update_idletasks()
+        x = max(0, window.winfo_x() + window.winfo_width() - p.winfo_reqwidth())
+        y = max(0, window.winfo_y() - p.winfo_reqheight() - 45)
+        p.geometry(f"+{x}+{y}")
+
+    def change_language(code):
+        global current_language
+        current_language = cfg["language"] = code
+        save_config(cfg)
+        build_menu()
+        for key, reopen in (("options", open_settings), ("preferences", open_preferences)):
+            if state.get(key) and state[key].winfo_exists():
+                state[key].destroy()
+                reopen()
+
+    def position():
+        bar, tray = taskbar_rects()
+        # +3: gap to the ^ arrow (higher = closer); right edge is fixed, block grows leftwards
+        x = tray.left - state["width"] + 3
+        y = bar.top + (bar.bottom - bar.top - 32) // 2
+        window.geometry(f"{state['width']}x32+{x}+{y}")
+        hit_window.geometry(f"{state['width'] - 4}x32+{x}+{y}")
+
+    def keep_on_top():
+        own = ctypes.windll.user32.GetAncestor(window.winfo_id(), 2)
+        if is_fullscreen(own) and not state["settings_open"]():
+            window.withdraw()
+            hit_window.withdraw()
+            hide_tooltip()
+        else:
+            window.deiconify()
+            position()
+            window.lift()
+            hit_window.deiconify()
+            hit_window.lift()
+            if state["tooltip"]:
+                state["tooltip"].lift()
+        window.after(500, keep_on_top)
+
+    state["settings_open"] = lambda: bool(state["options"] and state["options"].winfo_exists())
+    menu = tk.Menu(window, tearoff=0)
+
+    def build_menu():
+        menu.delete(0, "end")
+        menu.add_command(label=t("customize"), command=open_settings)
+        menu.add_command(label=t("settings"), command=open_preferences)
+        menu.add_command(label=t("exit"), command=window.destroy)
+
+    build_menu()
+
+    def open_menu(e):
+        on_leave(e)
+        menu.tk_popup(e.x_root, e.y_root - 60)
+
+    hit_window.bind("<Motion>", on_motion)
+    hit_window.bind("<Leave>", on_leave)
+    hit_window.bind("<Button-3>", open_menu)
+    threading.Thread(target=read_loop, daemon=True).start()
+    threading.Thread(target=read_extras_loop, daemon=True).start()
+    refresh()
+    if windows:
+        keep_on_top()
+    else:
+        window.geometry("+100+200")
+        hit_window.geometry("200x32+100+200")
+        window.after(1000, hit_window.lift)
+    window.mainloop()
+
+
+if __name__ == "__main__":
+    main()
