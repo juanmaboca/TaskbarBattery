@@ -42,12 +42,13 @@ Jeder Hersteller meldet den Akkustand anders, und diese App wurde nicht mit viel
 |---|---|
 | Headset HyperX Cloud III S Wireless | Getestet: Akku und Laden |
 | Maus Razer DeathAdder V3 HyperSpeed | Getestet: Akku und Laden |
+| Maus MCHOSE K7 Ultra | Getestet: Akku und Laden |
 | Andere Geräte und Marken | Ungetestet |
 
 Zwei Geräte genau desselben Modells erscheinen als eines.
 
 ## Datenschutz
-Das Programm sendet keine Daten über das Internet. Es speichert deine Optionen in der Windows-Registrierung unter
+Die einzige Internetverbindung besteht zu GitHub, um Updates zu suchen und herunterzuladen. Es speichert deine Optionen in der Windows-Registrierung unter
 `HKEY_CURRENT_USER\Software\TaskbarBattery`.
 
 ## Dein Gerät hinzufügen
@@ -76,6 +77,7 @@ soweit gesetzlich zulässig.
 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
 
 ## Danksagung
+- [MchoseBatteryTray](https://github.com/HifumiDaisuki01/MchoseBatteryTray) (MIT): MCHOSE
 - [OpenRazer](https://github.com/openrazer/openrazer): Akkuprotokoll der Mäuse
 - [HeadsetControl](https://github.com/Sapd/HeadsetControl) und dessen
   [Issue #486](https://github.com/Sapd/HeadsetControl/issues/486): Protokoll des Headsets

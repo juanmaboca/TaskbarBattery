@@ -42,12 +42,13 @@ Cada fabricante comunica a bateria de forma diferente e esta aplicação não fo
 |---|---|
 | Auscultadores HyperX Cloud III S Wireless | Testado: bateria e carregamento |
 | Rato Razer DeathAdder V3 HyperSpeed | Testado: bateria e carregamento |
+| Rato MCHOSE K7 Ultra | Testado: bateria e carregamento |
 | Outros periféricos e marcas | Por testar |
 
 Dois dispositivos exatamente do mesmo modelo aparecem como um só.
 
 ## Privacidade
-O programa não envia dados pela internet. Guarda as suas opções no registo do Windows, em
+A única ligação à internet é ao GitHub, para procurar e transferir atualizações. Guarda as suas opções no registo do Windows, em
 `HKEY_CURRENT_USER\Software\TaskbarBattery`.
 
 ## Adicionar o seu periférico
@@ -76,6 +77,7 @@ da sua utilização, na medida permitida por lei.
 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
 
 ## Créditos
+- [MchoseBatteryTray](https://github.com/HifumiDaisuki01/MchoseBatteryTray) (MIT): MCHOSE
 - [OpenRazer](https://github.com/openrazer/openrazer): protocolo de bateria dos ratos
 - [HeadsetControl](https://github.com/Sapd/HeadsetControl) e o respetivo
   [issue #486](https://github.com/Sapd/HeadsetControl/issues/486): protocolo dos auscultadores

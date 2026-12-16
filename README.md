@@ -42,12 +42,13 @@ Each manufacturer reports the battery in a different way, and this app has not b
 |---|---|
 | Headset HyperX Cloud III S Wireless | Tested: battery and charging |
 | Mouse Razer DeathAdder V3 HyperSpeed | Tested: battery and charging |
+| Mouse MCHOSE K7 Ultra | Tested: battery and charging |
 | Other peripherals and brands | Untested |
 
 Two devices of the exact same model appear as one.
 
 ## Privacy
-The program sends no data over the internet. It stores your options in the Windows registry, under
+The only internet connection is to GitHub, to check for and download updates. It stores your options in the Windows registry, under
 `HKEY_CURRENT_USER\Software\TaskbarBattery`.
 
 ## Add your peripheral
@@ -76,6 +77,7 @@ from its use, to the extent permitted by law.
 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
 
 ## Credits
+- [MchoseBatteryTray](https://github.com/HifumiDaisuki01/MchoseBatteryTray) (MIT): MCHOSE
 - [OpenRazer](https://github.com/openrazer/openrazer): battery protocol for the mice
 - [HeadsetControl](https://github.com/Sapd/HeadsetControl) and its
   [issue #486](https://github.com/Sapd/HeadsetControl/issues/486): headset protocol

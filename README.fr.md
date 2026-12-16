@@ -42,12 +42,13 @@ Chaque fabricant communique la batterie différemment et cette application n'a p
 |---|---|
 | Casque HyperX Cloud III S Wireless | Testé : batterie et charge |
 | Souris Razer DeathAdder V3 HyperSpeed | Testé : batterie et charge |
+| Souris MCHOSE K7 Ultra | Testé : batterie et charge |
 | Autres périphériques et marques | Non testé |
 
 Deux appareils exactement du même modèle apparaissent comme un seul.
 
 ## Confidentialité
-Le programme n'envoie aucune donnée sur internet. Il enregistre vos options dans le registre de Windows, sous
+La seule connexion à internet se fait avec GitHub, pour chercher et télécharger les mises à jour. Il enregistre vos options dans le registre de Windows, sous
 `HKEY_CURRENT_USER\Software\TaskbarBattery`.
 
 ## Ajouter votre périphérique
@@ -76,6 +77,7 @@ dommages liés à son utilisation, dans la mesure permise par la loi.
 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
 
 ## Crédits
+- [MchoseBatteryTray](https://github.com/HifumiDaisuki01/MchoseBatteryTray) (MIT): MCHOSE
 - [OpenRazer](https://github.com/openrazer/openrazer): protocole de batterie des souris
 - [HeadsetControl](https://github.com/Sapd/HeadsetControl) et son
   [ticket #486](https://github.com/Sapd/HeadsetControl/issues/486): protocole du casque

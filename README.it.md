@@ -42,12 +42,13 @@ Ogni produttore comunica la batteria in modo diverso e questa app non è stata p
 |---|---|
 | Cuffie HyperX Cloud III S Wireless | Provato: batteria e ricarica |
 | Mouse Razer DeathAdder V3 HyperSpeed | Provato: batteria e ricarica |
+| Mouse MCHOSE K7 Ultra | Provato: batteria e ricarica |
 | Altre periferiche e marche | Non provato |
 
 Due dispositivi esattamente dello stesso modello appaiono come uno solo.
 
 ## Privacy
-Il programma non invia dati via internet. Salva le tue opzioni nel registro di Windows, in
+L'unica connessione a internet è con GitHub, per cercare e scaricare gli aggiornamenti. Salva le tue opzioni nel registro di Windows, in
 `HKEY_CURRENT_USER\Software\TaskbarBattery`.
 
 ## Aggiungi la tua periferica
@@ -76,6 +77,7 @@ dal suo uso, nei limiti consentiti dalla legge.
 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
 
 ## Crediti
+- [MchoseBatteryTray](https://github.com/HifumiDaisuki01/MchoseBatteryTray) (MIT): MCHOSE
 - [OpenRazer](https://github.com/openrazer/openrazer): protocollo della batteria dei mouse
 - [HeadsetControl](https://github.com/Sapd/HeadsetControl) e la sua
   [segnalazione #486](https://github.com/Sapd/HeadsetControl/issues/486): protocollo delle cuffie

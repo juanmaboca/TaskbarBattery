@@ -13,13 +13,17 @@ if _os.path.isdir(_os.path.join(_base, "Library", "bin")):  # Python bundled wit
     _os.environ["TCL_LIBRARY"] = _os.path.join(_base, "Library", "lib", "tcl8.6")
     _os.environ["TK_LIBRARY"] = _os.path.join(_base, "Library", "lib", "tk8.6")
 import ctypes
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
+import urllib.request
 import webbrowser
 from tkinter import messagebox
 
@@ -93,16 +97,88 @@ KEYWORDS = (("headset", ("headset", "headphone", "auricular")),
             ("mouse", ("mouse", "mouse")))
 
 
-def classify(name, usages):
+def classify(name, info):
+    usages = {(d["usage_page"], d["usage"]) for d in info}
     n = name.lower()
     for kind, words in KEYWORDS:
         if any(p in n for p in words):
             return kind
-    if (1, 2) in usages:
-        return "mouse"
-    if (1, 6) in usages:
-        return "keyboard"
+    # Many keyboards also expose a mouse, and many mice a keyboard (for macros):
+    # the one on the first USB interface is what the device really is.
+    found = []
+    for usage, kind in (((1, 2), "mouse"), ((1, 6), "keyboard")):
+        numbers = [d.get("interface_number", -1) for d in info
+                   if (d["usage_page"], d["usage"]) == usage]
+        if numbers:
+            found.append((min(numbers), kind))
+    return min(found, key=lambda f: f[0])[1] if found else None
+
+
+# Second mouse family: status is asked with feature report 0x11, reply is bit-inverted
+MOUSE2_VIDS = {0x3837, 0x5253}
+MOUSE2_PIDS = {0x1000, 0x1001, 0x1009, 0x100A, 0x100B, 0x100C, 0x1020, 0x1021, 0x4150}
+MOUSE2_PAGES = {0xFF01, 0xFF0B}
+
+
+def query_mouse2(path):
+    """(percent, charging, model) or None if the mouse does not answer (e.g. asleep)."""
+    dev = hid.device()
+    try:
+        dev.open_path(path)
+        if dev.send_feature_report([0x11, 0xF9] + [0xFF] * 19) < 0:
+            return None
+        for _ in range(5):
+            time.sleep(0.05)
+            r = dev.get_feature_report(0x11, 65)
+            if len(r) >= 13 and r[0] == 0x11 and r[1] == 0xF9:  # echo of the command
+                d = [b ^ 0xFF for b in r[2:13]]
+                vid, model = d[0] | d[1] << 8, d[2] | d[3] << 8
+                # bits 0-2: connection (0 = cable), bit 3: wireless link is up
+                connected = d[8] & 8 or (d[8] & 7 == 0 and d[9] > 0)
+                if vid in MOUSE2_VIDS and connected and d[9] <= 100:
+                    return d[9], d[10] == 1, model
+                return None
+    except (OSError, ValueError):
+        return None
+    finally:
+        dev.close()
     return None
+
+
+KEEP_SECONDS = 300  # a sleeping mouse keeps its last level this long
+mouse2_last = {}    # (vid, pid) -> (model, percent, time of the reading)
+
+
+def mouse2_battery(key, info):
+    """(battery text or None, model or None)."""
+    for d in info:
+        if d["usage_page"] in MOUSE2_PAGES:
+            status = query_mouse2(d["path"])
+            if status:
+                percent, charging, model = status
+                mouse2_last[key] = (model, percent, time.time())
+                return f"{percent} %" + (" +" if charging else ""), model
+    model, percent, when = mouse2_last.get(key, (None, 0, 0))
+    if time.time() - when < KEEP_SECONDS:
+        return f"{percent} %", model
+    return None, model
+
+
+def merge_mice(entries):
+    """Cable and receiver of the same mouse become a single item."""
+    merged = []
+    for entry in entries:
+        kind, name, battery, device_id = entry
+        for i, other in enumerate(merged):
+            if kind == other[0] == "mouse" and (name == other[1] or device_id == other[3]):
+                # keep the one with a reading; charging means it is the cable
+                rank = lambda e: ("%" in e[2], e[2].endswith("+"))
+                if rank(entry) > rank(other):
+                    merged[i] = (kind, name, battery, device_id)
+                break
+        else:
+            merged.append(entry)
+    return merged
 
 
 mouse_ok = {}     # pid -> (path, transaction) that answered
@@ -220,7 +296,7 @@ def detect():
             continue
         if not name:  # unnamed virtual entries
             continue
-        kind = classify(name, {(d["usage_page"], d["usage"]) for d in g["info"]})
+        kind = classify(name, g["info"])
         if vid == HEADSET_VID and pid in HEADSET_PIDS:
             kind = "headset"
         if kind is None:
@@ -235,6 +311,16 @@ def detect():
                         battery = f"{percent_var} %"
                         if read_headset(d["path"], 0x48) == 1:
                             battery += " +"  # + = charging
+        elif vid in MOUSE2_VIDS and kind == "mouse":
+            # cable and receiver have different product ids, so every one is asked
+            text, model = mouse2_battery((vid, pid), g["info"])
+            if text:
+                battery = text
+            elif pid in MOUSE2_PIDS:
+                battery = "no_reply"
+            if model:
+                result.append((kind, name, battery, f"model:{model:04x}"))
+                continue
         elif vid == MOUSE_VID:
             mouse_level = mouse_battery(pid, g["info"])
             if mouse_level:
@@ -242,7 +328,7 @@ def detect():
             elif pid in MOUSE_PIDS:
                 battery = "no_reply"
         result.append((kind, name, battery, f"{vid:04x}:{pid:04x}"))
-    return result + extras["bluetooth"]
+    return merge_mice(result) + extras["bluetooth"]
 
 
 REGISTRY_KEY = r"Software\TaskbarBattery"  # options are stored here
@@ -365,7 +451,7 @@ def make_icon(kind, color, background):
 
 
 def visible(cfg, e):
-    return cfg["visible_devices"].get(e[3], e[0] != "keyboard")
+    return cfg["visible_devices"].get(e[3], e[2] != "unavailable")  # default: only with battery
 
 
 def round_corners(window):
@@ -407,16 +493,76 @@ TEXTS = {
     "other": ("Otro", "Other", "Autre", "Sonstiges", "Altro", "Outro"),
     "settings": ("Ajustes", "Settings", "Paramètres", "Einstellungen", "Impostazioni", "Definições"),
     "language": ("Idioma", "Language", "Langue", "Sprache", "Lingua", "Idioma"),
+    "check_updates": ("Buscar actualizaciones", "Check for updates", "Rechercher des mises à jour", "Nach Updates suchen", "Cerca aggiornamenti", "Procurar atualizações"),
+    "checking": ("Buscando…", "Checking…", "Recherche…", "Suche läuft…", "Ricerca in corso…", "A procurar…"),
+    "up_to_date": ("Tienes la última versión", "You have the latest version", "Vous avez la dernière version", "Du hast die neueste Version", "Hai l'ultima versione", "Tem a versão mais recente"),
+    "check_failed": ("No se pudo comprobar", "Could not check", "Vérification impossible", "Prüfung fehlgeschlagen", "Controllo non riuscito", "Não foi possível verificar"),
+    "new_version": ("Nueva versión disponible", "New version available", "Nouvelle version disponible", "Neue Version verfügbar", "Nuova versione disponibile", "Nova versão disponível"),
+    "your_version": ("Tienes la", "You have", "Vous avez la", "Du hast", "Hai la", "Tem a"),
+    "update": ("Actualizar", "Update", "Mettre à jour", "Aktualisieren", "Aggiorna", "Atualizar"),
+    "cancel": ("Cancelar", "Cancel", "Annuler", "Abbrechen", "Annulla", "Cancelar"),
+    "never": ("No volver a mostrar", "Don't show again", "Ne plus afficher", "Nicht mehr anzeigen", "Non mostrare più", "Não mostrar novamente"),
+    "downloading": ("Descargando…", "Downloading…", "Téléchargement…", "Wird heruntergeladen…", "Download in corso…", "A transferir…"),
+    "download_failed": ("No se pudo descargar", "Download failed", "Échec du téléchargement", "Download fehlgeschlagen", "Download non riuscito", "Falha na transferência"),
     "autostart": ("Iniciar con Windows", "Start with Windows", "Lancer avec Windows", "Mit Windows starten", "Avvia con Windows", "Iniciar com o Windows"),
 }
 APP_NAME = "TaskbarBattery"
 AUTHOR = "juanmaboca"
 AUTHOR_URL = "https://github.com/juanmaboca"
+VERSION = "1.1"  # keep in step with setup.nsi and the release tag
+REPOSITORY = "juanmaboca/TaskbarBattery"
+INSTALLER = "TaskbarBattery-Setup.exe"
+UPDATE_PREFIX = "TaskbarBattery-update-"
 current_language = "en"
 
 
 def t(key):
     return TEXTS[key][list(LANGUAGES).index(current_language)]
+
+
+def version_tuple(text):
+    parts = [int(n) for n in text.strip().lstrip("vV").split(".")]
+    return tuple(parts + [0] * (3 - len(parts)))
+
+
+def latest_release():
+    """Newer published version as a dict, or None. Raises OSError / ValueError."""
+    request = urllib.request.Request(f"https://api.github.com/repos/{REPOSITORY}/releases/latest",
+                                     headers={"User-Agent": APP_NAME})
+    with urllib.request.urlopen(request, timeout=10) as reply:
+        data = json.load(reply)
+    if version_tuple(data.get("tag_name", "")) <= version_tuple(VERSION):
+        return None
+    prefix = f"https://github.com/{REPOSITORY}/releases/download/"
+    for asset in data.get("assets", []):
+        url = asset.get("browser_download_url", "")
+        if asset.get("name") == INSTALLER and url.startswith(prefix):
+            notes = (data.get("body") or "").replace("\r", "").replace("**", "").replace("`", "")
+            return {"version": data["tag_name"].lstrip("vV"), "url": url,
+                    "digest": asset.get("digest") or "", "notes": notes.strip()}
+    return None
+
+
+def download_installer(release):
+    """Saves the new installer in a temporary folder and returns its path."""
+    path = os.path.join(tempfile.mkdtemp(prefix=UPDATE_PREFIX), INSTALLER)
+    checksum = hashlib.sha256()
+    request = urllib.request.Request(release["url"], headers={"User-Agent": APP_NAME})
+    with urllib.request.urlopen(request, timeout=30) as reply, open(path, "wb") as f:
+        for block in iter(lambda: reply.read(65536), b""):
+            checksum.update(block)
+            f.write(block)
+    if release["digest"].startswith("sha256:") and release["digest"][7:] != checksum.hexdigest():
+        raise ValueError("damaged download")
+    return path
+
+
+def delete_downloads():
+    """Removes installers left in the temporary folder by earlier updates."""
+    folder = tempfile.gettempdir()
+    for name in os.listdir(folder):
+        if name.startswith(UPDATE_PREFIX):
+            shutil.rmtree(os.path.join(folder, name), ignore_errors=True)
 
 
 def default_language():
@@ -773,6 +919,28 @@ def main():
 
         tk.Checkbutton(frame, text=t("autostart"), variable=auto,
                        command=toggle_autostart).pack(anchor="w", pady=(10, 0))
+        result = tk.Label(frame, text=f"{APP_NAME} {VERSION}", fg="#666666")
+
+        def checked(release, error):
+            if not p.winfo_exists():
+                return
+            check.config(state="normal")
+            if error:
+                result.config(text=t("check_failed"))
+            elif release:
+                result.config(text=t("new_version"))
+                show_update(release)
+            else:
+                result.config(text=t("up_to_date"))
+
+        def check_now():
+            check.config(state="disabled")
+            result.config(text=t("checking"))
+            in_background(latest_release, checked)
+
+        check = tk.Button(frame, text=t("check_updates"), command=check_now, padx=8)
+        check.pack(anchor="w", pady=(10, 2))
+        result.pack(anchor="w")
         credit = tk.Label(frame, text=f"{t('created_by')} {AUTHOR}", fg="#0067c0",
                           cursor="hand2", font=("Segoe UI", 9, "underline"))
         credit.pack(anchor="w", pady=(12, 0))
@@ -781,6 +949,93 @@ def main():
         x = max(0, window.winfo_x() + window.winfo_width() - p.winfo_reqwidth())
         y = max(0, window.winfo_y() - p.winfo_reqheight() - 45)
         p.geometry(f"+{x}+{y}")
+
+    def in_background(task, done):
+        """Runs task in a thread; done(result, error) is called back in the window thread."""
+        box = []
+
+        def work():
+            try:
+                box.append((task(), None))
+            except Exception as error:  # network, disk or unexpected reply
+                box.append((None, error))
+
+        def wait():
+            if box:
+                done(*box[0])
+            else:
+                window.after(200, wait)
+
+        threading.Thread(target=work, daemon=True).start()
+        wait()
+
+    def show_update(release):
+        previous = state.get("update")
+        if previous and previous.winfo_exists():
+            previous.lift()
+            return
+        u = state["update"] = tk.Toplevel(window)
+        u.title(t("new_version"))
+        u.attributes("-topmost", True)
+        u.resizable(False, False)
+        frame = tk.Frame(u, padx=18, pady=14)
+        frame.pack()
+        tk.Label(frame, text=f"{APP_NAME} {release['version']}",
+                 font=("Segoe UI Semibold", 13)).pack(anchor="w")
+        tk.Label(frame, text=f"{t('your_version')} {VERSION}").pack(anchor="w")
+        box = tk.Frame(frame)
+        box.pack(pady=10)
+        notes = tk.Text(box, width=52, height=10, wrap="word", font=("Segoe UI", 9),
+                        relief="solid", bd=1, padx=8, pady=6)
+        bar = tk.Scrollbar(box, command=notes.yview)
+        notes.config(yscrollcommand=bar.set)
+        notes.insert("1.0", release["notes"])
+        notes.config(state="disabled")
+        notes.pack(side="left")
+        bar.pack(side="left", fill="y")
+        status = tk.Label(frame, text="")
+        status.pack(anchor="w")
+        buttons = tk.Frame(frame)
+        buttons.pack(fill="x")
+
+        def never():
+            cfg["skipped_version"] = release["version"]
+            save_config(cfg)
+            u.destroy()
+
+        def done(path, error):
+            if not error:
+                try:
+                    # silent: the installer closes this copy, replaces it and opens the new one
+                    subprocess.Popen([path, "/S"])
+                    window.destroy()
+                    return
+                except OSError:
+                    pass
+            if u.winfo_exists():
+                status.config(text=t("download_failed"))
+                update.config(state="normal")
+
+        def start():
+            update.config(state="disabled")
+            status.config(text=t("downloading"))
+            in_background(lambda: download_installer(release), done)
+
+        update = tk.Button(buttons, text=t("update"), command=start, padx=12)
+        update.pack(side="right")
+        tk.Button(buttons, text=t("cancel"), command=u.destroy, padx=12).pack(side="right", padx=8)
+        tk.Button(buttons, text=t("never"), command=never, relief="flat", bd=0).pack(side="left")
+        u.update_idletasks()
+        x = max(0, window.winfo_x() + window.winfo_width() - u.winfo_reqwidth())
+        y = max(0, window.winfo_y() - u.winfo_reqheight() - 45)
+        u.geometry(f"+{x}+{y}")
+
+    def check_at_start():
+        def done(release, error):  # silent if offline
+            if release and release["version"] != cfg.get("skipped_version"):
+                show_update(release)
+
+        in_background(latest_release, done)
 
     def change_language(code):
         global current_language
@@ -816,7 +1071,8 @@ def main():
                 state["tooltip"].lift()
         window.after(500, keep_on_top)
 
-    state["settings_open"] = lambda: bool(state["options"] and state["options"].winfo_exists())
+    state["settings_open"] = lambda: any(bool(state.get(k) and state[k].winfo_exists())
+                                         for k in ("options", "update"))
     menu = tk.Menu(window, tearoff=0)
 
     def build_menu():
@@ -837,6 +1093,9 @@ def main():
     threading.Thread(target=read_loop, daemon=True).start()
     threading.Thread(target=read_extras_loop, daemon=True).start()
     refresh()
+    window.after(3000, check_at_start)
+    # later, so an installer that has just updated the app has already exited
+    window.after(30000, lambda: threading.Thread(target=delete_downloads, daemon=True).start())
     if windows:
         keep_on_top()
     else:

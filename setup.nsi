@@ -2,6 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 !include "nsDialogs.nsh"
+!include "Sections.nsh"
 Var OldDir
 Var BtnX
 Var BtnY
@@ -9,13 +10,14 @@ Var BtnW
 Var BtnH
 !define NOMBRE "TaskbarBattery"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\TaskbarBattery"
-Name "${NOMBRE}"
-BrandingText "TaskbarBattery · juanmaboca"
-VIProductVersion "1.0.0.0"
+!define VERSION "1.1"
+Name "${NOMBRE} ${VERSION}"
+BrandingText "TaskbarBattery ${VERSION} · juanmaboca"
+VIProductVersion "1.1.0.0"
 VIAddVersionKey "ProductName" "TaskbarBattery"
 VIAddVersionKey "FileDescription" "TaskbarBattery Setup"
-VIAddVersionKey "FileVersion" "1.0.0.0"
-VIAddVersionKey "ProductVersion" "1.0"
+VIAddVersionKey "FileVersion" "1.1.0.0"
+VIAddVersionKey "ProductVersion" "1.1"
 VIAddVersionKey "CompanyName" "juanmaboca"
 VIAddVersionKey "LegalCopyright" "Copyright (c) 2026 juanmaboca"
 OutFile "TaskbarBattery-Setup.exe"
@@ -173,6 +175,7 @@ no_old:
   File /r "runtime"
   WriteUninstaller "$INSTDIR\desinstalar.exe"
   !insertmacro Acceso "$SMPROGRAMS\${NOMBRE}.lnk"
+  IfSilent language_done
   StrCmp $LANGUAGE ${LANG_SPANISH} 0 +2
   WriteRegStr HKCU "Software\TaskbarBattery" "installer_language" "es"
   StrCmp $LANGUAGE ${LANG_ENGLISH} 0 +2
@@ -185,13 +188,14 @@ no_old:
   WriteRegStr HKCU "Software\TaskbarBattery" "installer_language" "it"
   StrCmp $LANGUAGE ${LANG_PORTUGUESE} 0 +2
   WriteRegStr HKCU "Software\TaskbarBattery" "installer_language" "pt"
+language_done:
   ; accesos de la version anterior
   Delete "$SMPROGRAMS\Batería de periféricos.lnk"
   Delete "$DESKTOP\Batería de periféricos.lnk"
   Delete "$SMSTARTUP\Batería de periféricos.lnk"
   Delete "$SMSTARTUP\${NOMBRE}.lnk"
   WriteRegStr HKCU "${UNKEY}" "DisplayName" "${NOMBRE}"
-  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "1.0"
+  WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "1.1"
   WriteRegStr HKCU "${UNKEY}" "Publisher" "juanmaboca"
   WriteRegStr HKCU "${UNKEY}" "URLInfoAbout" "https://github.com/juanmaboca"
   WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\bolt.ico"
@@ -223,6 +227,7 @@ Section "Uninstall"
   DeleteRegKey HKCU "Software\TaskbarBattery"
 SectionEnd
 Function .onInit
+  IfSilent no_dialog
   ; English first in the list; the Windows language stays preselected
   Push ""
   Push ${LANG_PORTUGUESE}
@@ -238,10 +243,11 @@ Function .onInit
   Push ${LANG_ENGLISH}
   Push "English"
   Push A
-  LangDLL::LangDialog "TaskbarBattery" "Language"
+  LangDLL::LangDialog "TaskbarBattery ${VERSION}" "Language"
   Pop $LANGUAGE
   StrCmp $LANGUAGE "cancel" 0 +2
   Abort
+no_dialog:
   ; previous installation, also when it is in a custom folder
   ReadRegStr $0 HKCU "${UNKEY}" "UninstallString"
   StrCmp $0 "" done_old
@@ -249,5 +255,17 @@ Function .onInit
   StrCpy $0 $0 -1
   ${GetParent} $0 $OldDir
   StrCpy $INSTDIR $OldDir
+  ; silent update: keep the desktop icon and autostart as the user has them
+  IfSilent 0 done_old
+  IfFileExists "$DESKTOP\${NOMBRE}.lnk" +2
+  !insertmacro UnselectSection ${SecDesk}
+  IfFileExists "$SMSTARTUP\${NOMBRE}.lnk" +2
+  !insertmacro UnselectSection ${SecInicio}
 done_old:
+FunctionEnd
+
+; after a silent update, open the app again
+Function .onInstSuccess
+  IfSilent 0 +2
+  Call Abrir
 FunctionEnd
