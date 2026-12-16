@@ -9,6 +9,7 @@ Var BtnY
 Var BtnW
 Var BtnH
 !define NOMBRE "TaskbarBattery"
+!define ACCESO "Taskbar Battery"  ; name of the shortcuts and of the entry in Apps
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\TaskbarBattery"
 !define VERSION "1.5.0"
 Name "${NOMBRE} ${VERSION}"
@@ -183,7 +184,7 @@ sin_anterior:
   Delete "$OldDir\taskbar_battery.ico"
   Delete "$OldDir\bolt.ico"
   Delete "$OldDir\desinstalar.exe"
-  Delete "$DESKTOP\${NOMBRE}.lnk"
+  Delete "$DESKTOP\${ACCESO}.lnk"
   SetOutPath "$TEMP"
   RMDir "$OldDir"
 no_old:
@@ -194,7 +195,7 @@ no_old:
   File "THIRD_PARTY_LICENSES.txt"
   File /r "runtime"
   WriteUninstaller "$INSTDIR\desinstalar.exe"
-  !insertmacro Acceso "$SMPROGRAMS\${NOMBRE}.lnk"
+  !insertmacro Acceso "$SMPROGRAMS\${ACCESO}.lnk"
   IfSilent language_done
   StrCmp $LANGUAGE ${LANG_SPANISH} 0 +2
   WriteRegStr HKCU "Software\TaskbarBattery" "installer_language" "es"
@@ -213,8 +214,10 @@ language_done:
   Delete "$SMPROGRAMS\Batería de periféricos.lnk"
   Delete "$DESKTOP\Batería de periféricos.lnk"
   Delete "$SMSTARTUP\Batería de periféricos.lnk"
+  Delete "$SMPROGRAMS\${NOMBRE}.lnk"
+  Delete "$DESKTOP\${NOMBRE}.lnk"
   Delete "$SMSTARTUP\${NOMBRE}.lnk"
-  WriteRegStr HKCU "${UNKEY}" "DisplayName" "${NOMBRE}"
+  WriteRegStr HKCU "${UNKEY}" "DisplayName" "${ACCESO}"
   WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNKEY}" "Publisher" "juanmaboca"
   WriteRegStr HKCU "${UNKEY}" "URLInfoAbout" "https://github.com/juanmaboca"
@@ -224,16 +227,19 @@ language_done:
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\desinstalar.exe"'
 SectionEnd
 Section "$(S_DESK)" SecDesk
-  !insertmacro Acceso "$DESKTOP\${NOMBRE}.lnk"
+  !insertmacro Acceso "$DESKTOP\${ACCESO}.lnk"
 SectionEnd
 Section "$(S_AUTO)" SecInicio
-  !insertmacro Acceso "$SMSTARTUP\${NOMBRE}.lnk"
+  !insertmacro Acceso "$SMSTARTUP\${ACCESO}.lnk"
 SectionEnd
 Function Abrir
-  ExecShell "" "$SMPROGRAMS\${NOMBRE}.lnk"
+  ExecShell "" "$SMPROGRAMS\${ACCESO}.lnk"
 FunctionEnd
 Section "Uninstall"
   !insertmacro Cerrar "$INSTDIR"
+  Delete "$SMPROGRAMS\${ACCESO}.lnk"
+  Delete "$DESKTOP\${ACCESO}.lnk"
+  Delete "$SMSTARTUP\${ACCESO}.lnk"
   Delete "$SMPROGRAMS\${NOMBRE}.lnk"
   Delete "$DESKTOP\${NOMBRE}.lnk"
   Delete "$SMSTARTUP\${NOMBRE}.lnk"
@@ -277,10 +283,14 @@ no_dialog:
   StrCpy $INSTDIR $OldDir
   ; silent update: keep the desktop icon and autostart as the user has them
   IfSilent 0 done_old
-  IfFileExists "$DESKTOP\${NOMBRE}.lnk" +2
+  IfFileExists "$DESKTOP\${ACCESO}.lnk" keep_desktop
+  IfFileExists "$DESKTOP\${NOMBRE}.lnk" keep_desktop
   !insertmacro UnselectSection ${SecDesk}
-  IfFileExists "$SMSTARTUP\${NOMBRE}.lnk" +2
+keep_desktop:
+  IfFileExists "$SMSTARTUP\${ACCESO}.lnk" keep_startup
+  IfFileExists "$SMSTARTUP\${NOMBRE}.lnk" keep_startup
   !insertmacro UnselectSection ${SecInicio}
+keep_startup:
 done_old:
 FunctionEnd
 

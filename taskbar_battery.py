@@ -687,6 +687,7 @@ TEXTS = {
     "autostart": ("Iniciar con Windows", "Start with Windows", "Lancer avec Windows", "Mit Windows starten", "Avvia con Windows", "Iniciar com o Windows"),
 }
 APP_NAME = "TaskbarBattery"
+SHORTCUT_NAME = "Taskbar Battery"  # name of the shortcuts, as shown in Windows search
 AUTHOR = "juanmaboca"
 AUTHOR_URL = "https://github.com/juanmaboca"
 VERSION = "1.5.0"  # keep in step with setup.nsi and the release tag
@@ -805,16 +806,17 @@ def flag_icon(code):
     return im.resize((24, 16), Image.LANCZOS)
 
 
-def autostart_path():
+def autostart_path(name=SHORTCUT_NAME):
     return os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu",
-                        "Programs", "Startup", APP_NAME + ".lnk")
+                        "Programs", "Startup", name + ".lnk")
 
 
 def set_autostart(enabled):
     path = autostart_path()
     if not enabled:
-        if os.path.exists(path):
-            os.remove(path)
+        for old in (path, autostart_path(APP_NAME)):  # earlier versions had no space in the name
+            if os.path.exists(old):
+                os.remove(old)
         return
     script = os.path.abspath(sys.argv[0])
     env = {**os.environ, "BM_LINK": path, "BM_TARGET": sys.executable, "BM_ARGS": f'"{script}"',
