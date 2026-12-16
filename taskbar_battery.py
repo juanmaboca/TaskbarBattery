@@ -685,7 +685,7 @@ TEXTS = {
 APP_NAME = "TaskbarBattery"
 AUTHOR = "juanmaboca"
 AUTHOR_URL = "https://github.com/juanmaboca"
-VERSION = "1.4"  # keep in step with setup.nsi and the release tag
+VERSION = "1.5"  # keep in step with setup.nsi and the release tag
 REPOSITORY = "juanmaboca/TaskbarBattery"
 INSTALLER = "TaskbarBattery-Setup.exe"
 UPDATE_PREFIX = "TaskbarBattery-update-"
@@ -856,7 +856,7 @@ def paint(c, found, color, background, cfg):
                 if cfg["show_percent"]:
                     letter = t(label) + " "
                     text = letter if percent is None else f"{letter}{percent}%"
-                    item = c.create_text(x, 16, text=text, anchor="w", fill=color,
+                    item = c.create_text(x, 15, text=text, anchor="w", fill=color,
                                          font=("Segoe UI Semibold", 10), tags=tag)
                     x = c.bbox(item)[2] + 1
                     if percent is None:
@@ -877,7 +877,7 @@ def paint(c, found, color, background, cfg):
         x = place(x, kind, tag) + 4
         if "%" in battery:
             if cfg["show_percent"]:
-                label_id = c.create_text(x, 16, text=battery.split()[0] + "%", anchor="w",
+                label_id = c.create_text(x, 15, text=battery.split()[0] + "%", anchor="w",
                                   fill=color, font=("Segoe UI Semibold", 10), tags=tag)
                 x = c.bbox(label_id)[2] + 1
             if battery.endswith("+"):
