@@ -212,6 +212,74 @@ def mouse_battery(pid, info):
     return f"{round(level * 100 / 255)} %" + (" +" if charging else "")
 
 
+# Third mouse family: battery is asked with a 17-byte vendor report (id 0x08, command 0x04,
+# checksum at the end). Message layout from a third party project (MIT), see THIRD_PARTY_LICENSES.txt
+# These receivers show up as a keyboard with a generic name, so the models are listed by hand.
+MOUSE3_MODELS = {(0x3554, 0xF5D5): "Redragon M916 Pro"}  # (vid, pid) of the receiver -> name
+MOUSE3_PAGES = {0xFF04, 0xFF02}
+mouse3_ok = {}  # pid -> (path, report size) that answered
+mouse3_last = {}  # pid -> (percent, time of the reading)
+
+
+def query_mouse3(path, size):
+    """(percent, charging) or None. size is the length of the output report."""
+    payload = [0x04] + [0] * 14
+    payload.append((85 - (0x08 + sum(payload))) & 0xFF)
+    request = [0x08] + payload + [0] * (size - 17)
+    dev = hid.device()
+    try:
+        dev.open_path(path)
+        if dev.write(request) < 0:
+            return None
+        for _ in range(5):
+            r = dev.read(64, 300)
+            if not r:
+                return None
+            start = 1 if len(r) >= 17 and r[0] == 0x08 and r[1] == 0x04 else (
+                0 if len(r) >= 16 and r[0] == 0x04 else None)
+            if start is not None and 1 <= r[start + 5] <= 100:
+                return r[start + 5], r[start + 6] != 0
+    except (OSError, ValueError):
+        return None
+    finally:
+        dev.close()
+    return None
+
+
+def read_mouse3(pid, info):
+    """(percent, charging) of a mouse of the third family, or None if it does not answer."""
+    paths = [d["path"] for d in info]
+    if pid in mouse3_ok and mouse3_ok[pid][0] not in paths:
+        del mouse3_ok[pid]  # plugged in again somewhere else: search from scratch
+    if pid not in mouse3_ok:
+        if time.time() < mouse_failed.get(("mouse3", pid), 0):
+            return None
+        for d in info:
+            if d["usage_page"] in MOUSE3_PAGES and d["usage"] == 2:
+                for size in (17, 33):
+                    if query_mouse3(d["path"], size):
+                        mouse3_ok[pid] = (d["path"], size)
+                        break
+            if pid in mouse3_ok:
+                break
+        else:
+            mouse_failed[("mouse3", pid)] = time.time() + 5
+            return None
+    return query_mouse3(*mouse3_ok[pid])  # None if asleep: asked again in the next round
+
+
+def mouse3_battery(pid, info):
+    """Battery text, or None. A sleeping mouse keeps its last level for a while."""
+    status = read_mouse3(pid, info)
+    if status:
+        mouse3_last[pid] = (status[0], time.time())
+        return f"{status[0]} %" + (" +" if status[1] else "")
+    percent, when = mouse3_last.get(pid, (0, 0))
+    if time.time() - when < KEEP_SECONDS:
+        return f"{percent} %"
+    return None
+
+
 def find_headsetcontrol():
     folders = [getattr(sys, "_MEIPASS", ""), os.path.dirname(os.path.abspath(sys.argv[0]))]
     for c in folders:
@@ -437,9 +505,12 @@ def detect():
         if other and not (vid == HEADSET_VID and pid in HEADSET_PIDS):
             result.append(("headset", name or other[0], other[1], f"{vid:04x}:{pid:04x}"))
             continue
+        known = MOUSE3_MODELS.get((vid, pid))
+        if known:
+            name = known
         if not name:  # unnamed virtual entries
             continue
-        kind = classify(name, g["info"])
+        kind = "mouse" if known else classify(name, g["info"])
         if vid == HEADSET_VID and pid in HEADSET_PIDS:
             kind = "headset"
         if kind is None:
@@ -454,6 +525,8 @@ def detect():
                         battery = f"{percent_var} %"
                         if read_headset(d["path"], 0x48) == 1:
                             battery += " +"  # + = charging
+        elif known:
+            battery = mouse3_battery(pid, g["info"]) or "no_reply"
         elif vid in MOUSE2_VIDS and kind == "mouse":
             # cable and receiver have different product ids, so every one is asked
             text, model = mouse2_battery((vid, pid), g["info"])
@@ -690,7 +763,7 @@ APP_NAME = "TaskbarBattery"
 SHORTCUT_NAME = "Taskbar Battery"  # name of the shortcuts, as shown in Windows search
 AUTHOR = "juanmaboca"
 AUTHOR_URL = "https://github.com/juanmaboca"
-VERSION = "1.5.0"  # keep in step with setup.nsi and the release tag
+VERSION = "1.5.1"  # keep in step with setup.nsi and the release tag
 REPOSITORY = "juanmaboca/TaskbarBattery"
 ISSUES_URL = f"https://github.com/{REPOSITORY}/issues/new"
 FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSe3339d8Bv6rwXhhfcAYB4wbrLg5tgpSAel3VeUTxV3ca1liw/viewform"
