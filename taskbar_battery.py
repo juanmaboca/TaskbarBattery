@@ -680,6 +680,10 @@ TEXTS = {
     "never": ("No volver a mostrar", "Don't show again", "Ne plus afficher", "Nicht mehr anzeigen", "Non mostrare più", "Não mostrar novamente"),
     "downloading": ("Descargando…", "Downloading…", "Téléchargement…", "Wird heruntergeladen…", "Download in corso…", "A transferir…"),
     "download_failed": ("No se pudo descargar", "Download failed", "Échec du téléchargement", "Download fehlgeschlagen", "Download non riuscito", "Falha na transferência"),
+    "no_devices": ("¿No ves tus periféricos?", "Can't see your peripherals?", "Vous ne voyez pas vos périphériques ?", "Siehst du deine Geräte nicht?", "Non vedi le tue periferiche?", "Não vê os seus periféricos?"),
+    "request": ("Solicítalo", "Request it", "Demandez-le", "Anfragen", "Richiedilo", "Peça-o"),
+    "open_issue": ("Abrir una incidencia", "Open an issue", "Ouvrir un ticket", "Ticket öffnen", "Apri una segnalazione", "Abrir uma ocorrência"),
+    "fill_form": ("Rellenar un formulario", "Fill in a form", "Remplir un formulaire", "Formular ausfüllen", "Compila un modulo", "Preencher um formulário"),
     "autostart": ("Iniciar con Windows", "Start with Windows", "Lancer avec Windows", "Mit Windows starten", "Avvia con Windows", "Iniciar com o Windows"),
 }
 APP_NAME = "TaskbarBattery"
@@ -687,6 +691,8 @@ AUTHOR = "juanmaboca"
 AUTHOR_URL = "https://github.com/juanmaboca"
 VERSION = "1.5"  # keep in step with setup.nsi and the release tag
 REPOSITORY = "juanmaboca/TaskbarBattery"
+ISSUES_URL = f"https://github.com/{REPOSITORY}/issues/new"
+FORM_URL = "https://docs.google.com/forms/d/e/1FAIpQLSe3339d8Bv6rwXhhfcAYB4wbrLg5tgpSAel3VeUTxV3ca1liw/viewform"
 INSTALLER = "TaskbarBattery-Setup.exe"
 UPDATE_PREFIX = "TaskbarBattery-update-"
 current_language = "en"
@@ -1215,9 +1221,20 @@ def main():
         check = tk.Button(frame, text=t("check_updates"), command=check_now, padx=8)
         check.pack(anchor="w", pady=(10, 2))
         result.pack(anchor="w")
+        missing = tk.Frame(frame)
+        missing.pack(anchor="w", pady=(12, 0))
+        tk.Label(missing, text=t("no_devices")).pack(side="left")
+        request = tk.Label(missing, text=t("request"), fg="#0067c0", cursor="hand2",
+                           font=("Segoe UI", 9, "underline"))
+        request.pack(side="left", padx=(4, 0))
+        choices = tk.Menu(request, tearoff=0)
+        choices.add_command(label=t("open_issue"), command=lambda: webbrowser.open(ISSUES_URL))
+        if FORM_URL:
+            choices.add_command(label=t("fill_form"), command=lambda: webbrowser.open(FORM_URL))
+        request.bind("<Button-1>", lambda e: choices.tk_popup(e.x_root, e.y_root))
         credit = tk.Label(frame, text=f"{t('created_by')} {AUTHOR}", fg="#0067c0",
                           cursor="hand2", font=("Segoe UI", 9, "underline"))
-        credit.pack(anchor="w", pady=(12, 0))
+        credit.pack(anchor="w", pady=(6, 0))
         credit.bind("<Button-1>", lambda _: webbrowser.open(AUTHOR_URL))
         p.update_idletasks()
         x = max(0, window.winfo_x() + window.winfo_width() - p.winfo_reqwidth())
