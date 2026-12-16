@@ -172,7 +172,7 @@ def merge_mice(entries):
         for i, other in enumerate(merged):
             if kind == other[0] == "mouse" and (name == other[1] or device_id == other[3]):
                 # keep the one with a reading; charging means it is the cable
-                rank = lambda e: ("%" in e[2], e[2].endswith("+"))
+                rank = lambda e: ("%" in e[2], e[3] not in mouse_asleep, e[2].endswith("+"))
                 if rank(entry) > rank(other):
                     merged[i] = (kind, name, battery, device_id)
                 break
@@ -181,12 +181,17 @@ def merge_mice(entries):
     return merged
 
 
-mouse_ok = {}     # pid -> (path, transaction) that answered
-mouse_failed = {}  # pid -> when to try again
+mouse_ok = {}      # pid -> (path, transaction) that answered
+mouse_failed = {}  # pid -> when to search again
+mouse_last = {}    # pid -> last level read
+mouse_asleep = set()  # ids showing a level read before the mouse fell asleep
 
 
 def mouse_battery(pid, info):
     """Battery text for a mouse of this vendor, or None if not reported."""
+    if pid in mouse_ok and mouse_ok[pid][0] not in [d["path"] for d in info]:
+        del mouse_ok[pid]  # plugged in again somewhere else: search from scratch
+        mouse_last.pop(pid, None)
     if pid not in mouse_ok:
         if time.time() < mouse_failed.get(pid, 0):
             return None
@@ -198,15 +203,21 @@ def mouse_battery(pid, info):
             if pid in mouse_ok:
                 break
         else:
-            mouse_failed[pid] = time.time() + 30
+            mouse_failed[pid] = time.time() + 5
             return None
+    # the way that worked is remembered, so a sleeping mouse is asked again every round
     path, transaction = mouse_ok[pid]
+    device_id = f"{MOUSE_VID:04x}:{pid:04x}"
     level = query_mouse(path, 0x80, transaction)
     if not level:
-        del mouse_ok[pid]
-        return None
+        if pid not in mouse_last:
+            return None
+        mouse_asleep.add(device_id)
+        return f"{mouse_last[pid]} % z"  # z = asleep: it hardly uses battery meanwhile
+    mouse_asleep.discard(device_id)
+    mouse_last[pid] = round(level * 100 / 255)
     charging = query_mouse(path, 0x84, transaction) == 1
-    return f"{round(level * 100 / 255)} %" + (" +" if charging else "")
+    return f"{mouse_last[pid]} %" + (" +" if charging else "")
 
 
 def find_headsetcontrol():
@@ -405,8 +416,8 @@ SCALE = 4  # draw big, then shrink to smooth the edges
 
 
 def make_icon(kind, color, background):
-    """24x24 icon (bolt: 12x24) with smooth edges."""
-    width = 12 if kind == "bolt" else 24
+    """24x24 icon (bolt: 12x24, sleep: 16x24) with smooth edges."""
+    width = {"bolt": 12, "sleep": 16}.get(kind, 24)
     im = Image.new("RGBA", (width * 4 * SCALE, 24 * 4 * SCALE))
     d = ImageDraw.Draw(im)
     k = 4 * SCALE
@@ -437,6 +448,9 @@ def make_icon(kind, color, background):
         d.rectangle(p(5, 10, 13, 14), fill=color)
     elif kind == "bolt":
         d.polygon(p(7, 3, 1.5, 13.5, 5.5, 13.5, 4.5, 21, 10.5, 10, 6.5, 10), fill="#ffc933")
+    elif kind == "sleep":  # three z, each smaller and higher
+        for x, y, w, h, stroke in ((1, 12.5, 5, 5.5, 1.5), (7, 8.5, 4, 4.3, 1.2), (11.8, 5, 3, 3.5, 1)):
+            d.line(p(x, y, x + w, y, x, y + h, x + w, y + h), fill=color, width=round(stroke * k), joint="curve")
     else:  # cross
         for line in (p(7.5, 7.5, 16.5, 16.5), p(16.5, 7.5, 7.5, 16.5)):
             d.line(line, fill="#ff4d4f", width=round(2.4 * k))
@@ -509,6 +523,7 @@ TEXTS = {
     "none_found": ("No se detecta ninguno", "None detected", "Aucun détecté", "Keine gefunden", "Nessuno rilevato", "Nenhum detetado"),
     "nothing": ("Nada que mostrar", "Nothing to show", "Rien à afficher", "Nichts anzuzeigen", "Niente da mostrare", "Nada para mostrar"),
     "charging": ("cargando", "charging", "en charge", "lädt", "in carica", "a carregar"),
+    "asleep": ("en reposo", "asleep", "en veille", "im Ruhezustand", "in standby", "em repouso"),
     "not_detected": ("no detectado", "not detected", "non détecté", "nicht erkannt", "non rilevato", "não detetado"),
     "unavailable": ("batería no disponible", "battery not available", "batterie indisponible", "Akkustand nicht verfügbar", "batteria non disponibile", "bateria indisponível"),
     "no_reply": ("sin respuesta", "No data", "pas de réponse", "keine Antwort", "nessuna risposta", "sem resposta"),
@@ -534,7 +549,7 @@ TEXTS = {
 APP_NAME = "TaskbarBattery"
 AUTHOR = "juanmaboca"
 AUTHOR_URL = "https://github.com/juanmaboca"
-VERSION = "1.2"  # keep in step with setup.nsi and the release tag
+VERSION = "1.3"  # keep in step with setup.nsi and the release tag
 REPOSITORY = "juanmaboca/TaskbarBattery"
 INSTALLER = "TaskbarBattery-Setup.exe"
 UPDATE_PREFIX = "TaskbarBattery-update-"
@@ -566,6 +581,20 @@ def latest_release():
             return {"version": data["tag_name"].lstrip("vV"), "url": url,
                     "digest": asset.get("digest") or "", "notes": notes.strip()}
     return None
+
+
+def notes_for(notes, language):
+    """Release notes may have one "## Language" section each; without them, all is shown."""
+    sections, current = {}, None
+    for line in notes.split("\n"):
+        title = line.strip().lstrip("#").strip().casefold()
+        code = next((c for c, name in LANGUAGES.items() if name.casefold() == title), None)
+        if line.startswith("#") and code:
+            current = sections.setdefault(code, [])
+        elif current is not None:
+            current.append(line)
+    chosen = sections.get(language) or sections.get("en")
+    return "\n".join(chosen).strip() if chosen else notes
 
 
 def download_installer(release):
@@ -680,7 +709,7 @@ def paint(c, found, color, background, cfg):
         previous = kind
         tag = f"e{len(texts)}"
         if "%" in battery:
-            detail = battery.replace(" +", f" ({t('charging')})")
+            detail = battery.replace(" +", f" ({t('charging')})").replace(" z", f" ({t('asleep')})")
         else:
             detail = t(battery) if battery else ""
         detail = detail[:1].upper() + detail[1:]
@@ -694,6 +723,8 @@ def paint(c, found, color, background, cfg):
                 x = c.bbox(label_id)[2] + 1
             if battery.endswith("+"):
                 x = place(x, "bolt", tag)
+            if battery.endswith(" z"):
+                x = place(x + 2, "sleep", tag)
             x += 6
         elif cfg["show_percent"]:
             x = place(x - 4, "cross", tag) + 4
@@ -1073,7 +1104,7 @@ def main():
                         relief="solid", bd=1, padx=8, pady=6)
         bar = tk.Scrollbar(box, command=notes.yview)
         notes.config(yscrollcommand=bar.set)
-        notes.insert("1.0", release["notes"])
+        notes.insert("1.0", notes_for(release["notes"], current_language))
         notes.config(state="disabled")
         notes.pack(side="left")
         bar.pack(side="left", fill="y")
