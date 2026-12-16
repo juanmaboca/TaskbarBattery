@@ -38,12 +38,7 @@ Non è necessario installare Python.
 ## Compatibilità
 Ogni produttore comunica la batteria in modo diverso e questa app non è stata provata con molte marche. Se non vedi la batteria di una marca in particolare, lascia pure un commento o una segnalazione.
 
-| Periferica | Stato |
-|---|---|
-| Cuffie HyperX Cloud III S Wireless | Provato: batteria e ricarica |
-| Mouse Razer DeathAdder V3 HyperSpeed | Provato: batteria e ricarica |
-| Mouse MCHOSE K7 Ultra | Provato: batteria e ricarica |
-| Altre periferiche e marche | Non provato |
+Provato con cuffie HyperX e mouse Razer e MCHOSE. [Vedi l'elenco completo](COMPATIBILITY.md).
 
 Due dispositivi esattamente dello stesso modello appaiono come uno solo.
 

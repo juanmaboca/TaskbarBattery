@@ -39,12 +39,7 @@ No es necesario instalar Python.
 ## Compatibilidad
 Cada fabricante comunica la batería de forma distinta y esta aplicación no se ha probado con muchas marcas de periféricos. Si no puedes ver la batería de una marca en concreto, te invito a que dejes un comentario o incidencia.
 
-| Periférico | Estado |
-|---|---|
-| Auriculares HyperX Cloud III S Wireless | Probado: batería y carga |
-| Ratón Razer DeathAdder V3 HyperSpeed | Probado: batería y carga |
-| Ratón MCHOSE K7 Ultra | Probado: batería y carga |
-| Otros periféricos y marcas | Sin probar |
+Probado con auriculares HyperX y ratones Razer y MCHOSE. [Ver la lista completa](COMPATIBILITY.md).
 
 Dos aparatos del mismo modelo exacto aparecen como uno solo.
 

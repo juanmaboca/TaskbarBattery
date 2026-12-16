@@ -38,12 +38,7 @@ You do not need to install Python.
 ## Compatibility
 Each manufacturer reports the battery in a different way, and this app has not been tested with many peripheral brands. If you cannot see the battery of a particular brand, feel free to leave a comment or issue.
 
-| Peripheral | Status |
-|---|---|
-| Headset HyperX Cloud III S Wireless | Tested: battery and charging |
-| Mouse Razer DeathAdder V3 HyperSpeed | Tested: battery and charging |
-| Mouse MCHOSE K7 Ultra | Tested: battery and charging |
-| Other peripherals and brands | Untested |
+Tested with HyperX headsets and Razer and MCHOSE mice. [See the full list](COMPATIBILITY.md).
 
 Two devices of the exact same model appear as one.
 

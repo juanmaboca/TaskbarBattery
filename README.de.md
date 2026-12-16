@@ -38,12 +38,7 @@ Python muss nicht installiert werden.
 ## Kompatibilität
 Jeder Hersteller meldet den Akkustand anders, und diese App wurde nicht mit vielen Marken getestet. Wenn der Akkustand einer bestimmten Marke nicht angezeigt wird, hinterlasse gern einen Kommentar oder ein Issue.
 
-| Gerät | Status |
-|---|---|
-| Headset HyperX Cloud III S Wireless | Getestet: Akku und Laden |
-| Maus Razer DeathAdder V3 HyperSpeed | Getestet: Akku und Laden |
-| Maus MCHOSE K7 Ultra | Getestet: Akku und Laden |
-| Andere Geräte und Marken | Ungetestet |
+Getestet mit HyperX-Headsets sowie Mäusen von Razer und MCHOSE. [Vollständige Liste ansehen](COMPATIBILITY.md).
 
 Zwei Geräte genau desselben Modells erscheinen als eines.
 

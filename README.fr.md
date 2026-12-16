@@ -38,12 +38,7 @@ Il n'est pas nécessaire d'installer Python.
 ## Compatibilité
 Chaque fabricant communique la batterie différemment et cette application n'a pas été testée avec beaucoup de marques. Si la batterie d'une marque ne s'affiche pas, n'hésitez pas à laisser un commentaire ou un ticket.
 
-| Périphérique | État |
-|---|---|
-| Casque HyperX Cloud III S Wireless | Testé : batterie et charge |
-| Souris Razer DeathAdder V3 HyperSpeed | Testé : batterie et charge |
-| Souris MCHOSE K7 Ultra | Testé : batterie et charge |
-| Autres périphériques et marques | Non testé |
+Testé avec des casques HyperX et des souris Razer et MCHOSE. [Voir la liste complète](COMPATIBILITY.md).
 
 Deux appareils exactement du même modèle apparaissent comme un seul.
 
