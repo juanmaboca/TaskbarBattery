@@ -95,6 +95,19 @@ LangString OLD_TEXT ${LANG_PORTUGUESE} "O TaskbarBattery já está instalado nes
 LangString OLD_INFO ${LANG_PORTUGUESE} "A versão atual será desinstalada e instalada novamente. As suas opções são mantidas."
 LangString OLD_BUTTON ${LANG_PORTUGUESE} "Desinstalar e reinstalar"
 
+LangString OLD_VER ${LANG_SPANISH} "Versión instalada"
+LangString NEW_VER ${LANG_SPANISH} "Versión que se instalará"
+LangString OLD_VER ${LANG_ENGLISH} "Installed version"
+LangString NEW_VER ${LANG_ENGLISH} "Version to be installed"
+LangString OLD_VER ${LANG_FRENCH} "Version installée"
+LangString NEW_VER ${LANG_FRENCH} "Version à installer"
+LangString OLD_VER ${LANG_GERMAN} "Installierte Version"
+LangString NEW_VER ${LANG_GERMAN} "Neue Version"
+LangString OLD_VER ${LANG_ITALIAN} "Versione installata"
+LangString NEW_VER ${LANG_ITALIAN} "Versione da installare"
+LangString OLD_VER ${LANG_PORTUGUESE} "Versão instalada"
+LangString NEW_VER ${LANG_PORTUGUESE} "Versão a instalar"
+
 ; shown only when the app is already installed
 Function PageInstalled
   StrCmp $OldDir "" 0 +2
@@ -105,6 +118,13 @@ Function PageInstalled
   ${NSD_CreateLabel} 0 10u 100% 24u "$(OLD_TEXT)"
   Pop $0
   ${NSD_CreateLabel} 0 42u 100% 36u "$(OLD_INFO)"
+  Pop $0
+  ReadRegStr $1 HKCU "${UNKEY}" "DisplayVersion"
+  StrCmp $1 "" no_old_version
+  ${NSD_CreateLabel} 0 82u 100% 12u "$(OLD_VER): $1"
+  Pop $0
+no_old_version:
+  ${NSD_CreateLabel} 0 96u 100% 12u "$(NEW_VER): ${VERSION}"
   Pop $0
   ; wider "Next" button so the text fits
   GetDlgItem $0 $HWNDPARENT 1
