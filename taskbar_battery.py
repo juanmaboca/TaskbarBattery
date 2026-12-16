@@ -103,7 +103,7 @@ def classify(name, info):
     for kind, words in KEYWORDS:
         if any(p in n for p in words):
             return kind
-    # Many keyboards also expose a mouse, and many mice a keyboard (for macros):
+    # Many keyboards also expose a mouse, and many a mouse also a keyboard (for macros):
     # the one on the first USB interface is what the device really is.
     found = []
     for usage, kind in (((1, 2), "mouse"), ((1, 6), "keyboard")):
@@ -186,7 +186,7 @@ mouse_failed = {}  # pid -> when to try again
 
 
 def mouse_battery(pid, info):
-    """Battery text for mice of this vendor, or None if not reported."""
+    """Battery text for a mouse of this vendor, or None if not reported."""
     if pid not in mouse_ok:
         if time.time() < mouse_failed.get(pid, 0):
             return None
@@ -332,7 +332,7 @@ def detect():
 
 
 REGISTRY_KEY = r"Software\TaskbarBattery"  # options are stored here
-DEFAULTS = {"visible_devices": {}, "show_percent": True}
+DEFAULTS = {"visible_devices": {}, "show_percent": True, "separate_same": False, "order": []}
 
 
 def load_config():
@@ -341,7 +341,7 @@ def load_config():
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REGISTRY_KEY) as k:
             return {**DEFAULTS, **json.loads(winreg.QueryValueEx(k, "options")[0])}
     except (ImportError, OSError, ValueError, TypeError):
-        return {"visible_devices": {}, "show_percent": True}
+        return {**DEFAULTS, "visible_devices": {}, "order": []}
 
 
 def save_config(cfg):
@@ -454,6 +454,30 @@ def visible(cfg, e):
     return cfg["visible_devices"].get(e[3], e[2] != "unavailable")  # default: only with battery
 
 
+KIND_ORDER = ("mouse", "headset", "keyboard", "other")
+
+
+def ordered(cfg, found):
+    """The user's order; devices never moved go after it, grouped by kind."""
+    saved = cfg["order"]
+
+    def key(e):
+        if e[3] in saved:
+            return 0, saved.index(e[3])
+        return 1, KIND_ORDER.index(e[0]) if e[0] in KIND_ORDER else len(KIND_ORDER)
+
+    return sorted(found, key=key)
+
+
+def place_device(cfg, found, device_id, index):
+    """Puts a device at that position of the list."""
+    ids = [e[3] for e in ordered(cfg, found)]
+    ids.remove(device_id)
+    ids.insert(index, device_id)
+    # unplugged devices keep their saved place at the end
+    cfg["order"] = ids + [d for d in cfg["order"] if d not in ids]
+
+
 def round_corners(window):
     """Rounded corners like Windows 11."""
     window.update_idletasks()
@@ -481,6 +505,7 @@ TEXTS = {
     "exit": ("Salir", "Exit", "Quitter", "Beenden", "Esci", "Sair"),
     "peripherals": ("Periféricos", "Peripherals", "Périphériques", "Geräte", "Periferiche", "Periféricos"),
     "show_percent": ("Mostrar porcentaje", "Show percentage", "Afficher le pourcentage", "Prozent anzeigen", "Mostra percentuale", "Mostrar percentagem"),
+    "separate_same": ("Separar los del mismo tipo", "Separate devices of the same type", "Séparer les appareils du même type", "Geräte gleichen Typs trennen", "Separa i dispositivi dello stesso tipo", "Separar os do mesmo tipo"),
     "none_found": ("No se detecta ninguno", "None detected", "Aucun détecté", "Keine gefunden", "Nessuno rilevato", "Nenhum detetado"),
     "nothing": ("Nada que mostrar", "Nothing to show", "Rien à afficher", "Nichts anzuzeigen", "Niente da mostrare", "Nada para mostrar"),
     "charging": ("cargando", "charging", "en charge", "lädt", "in carica", "a carregar"),
@@ -509,7 +534,7 @@ TEXTS = {
 APP_NAME = "TaskbarBattery"
 AUTHOR = "juanmaboca"
 AUTHOR_URL = "https://github.com/juanmaboca"
-VERSION = "1.1"  # keep in step with setup.nsi and the release tag
+VERSION = "1.2"  # keep in step with setup.nsi and the release tag
 REPOSITORY = "juanmaboca/TaskbarBattery"
 INSTALLER = "TaskbarBattery-Setup.exe"
 UPDATE_PREFIX = "TaskbarBattery-update-"
@@ -644,39 +669,39 @@ def paint(c, found, color, background, cfg):
 
     texts = {}
     x = 6
-    for kind in ("mouse", "headset", "keyboard", "other"):
-        all_of_kind = [e for e in found if e[0] == kind]
-        items_list = [e for e in all_of_kind if visible(cfg, e)]
-        if not items_list:
+    previous = None
+    for kind, name, battery, _id in ordered(cfg, found):
+        if not visible(cfg, (kind, name, battery, _id)):
             continue
-        if texts:
+        # a line between kinds; between devices of one kind only if chosen
+        if previous and (previous != kind or cfg["separate_same"]):
             c.create_line(x + 2, 8, x + 2, 24, fill="#777777")
             x += 12
-        for _, name, battery, _id in items_list:
-            tag = f"e{len(texts)}"
-            if "%" in battery:
-                detail = battery.replace(" +", f" ({t('charging')})")
-            else:
-                detail = t(battery) if battery else ""
-            detail = detail[:1].upper() + detail[1:]
-            texts[tag] = f"{name}\n{detail}" if detail else name
-            start = x
-            x = place(x, kind, tag) + 4
-            if "%" in battery:
-                if cfg["show_percent"]:
-                    label_id = c.create_text(x, 16, text=battery.split()[0] + "%", anchor="w",
-                                      fill=color, font=("Segoe UI Semibold", 10), tags=tag)
-                    x = c.bbox(label_id)[2] + 1
-                if battery.endswith("+"):
-                    x = place(x, "bolt", tag)
-                x += 6
-            elif cfg["show_percent"]:
-                x = place(x - 4, "cross", tag) + 4
-            else:
-                x += 4
-            # hit area behind, so hover does not require touching a line
-            area = c.create_rectangle(start, 0, x, 32, fill=background, outline="", tags=tag)
-            c.tag_lower(area)
+        previous = kind
+        tag = f"e{len(texts)}"
+        if "%" in battery:
+            detail = battery.replace(" +", f" ({t('charging')})")
+        else:
+            detail = t(battery) if battery else ""
+        detail = detail[:1].upper() + detail[1:]
+        texts[tag] = f"{name}\n{detail}" if detail else name
+        start = x
+        x = place(x, kind, tag) + 4
+        if "%" in battery:
+            if cfg["show_percent"]:
+                label_id = c.create_text(x, 16, text=battery.split()[0] + "%", anchor="w",
+                                  fill=color, font=("Segoe UI Semibold", 10), tags=tag)
+                x = c.bbox(label_id)[2] + 1
+            if battery.endswith("+"):
+                x = place(x, "bolt", tag)
+            x += 6
+        elif cfg["show_percent"]:
+            x = place(x - 4, "cross", tag) + 4
+        else:
+            x += 4
+        # hit area behind, so hover does not require touching a line
+        area = c.create_rectangle(start, 0, x, 32, fill=background, outline="", tags=tag)
+        c.tag_lower(area)
     if not texts:  # nothing selected: leave something to right-click
         x = place(x, "battery", "e0") + 6
         texts["e0"] = t("nothing")
@@ -832,7 +857,7 @@ def main():
         o.title(t("customize"))
         o.attributes("-topmost", True)
         o.resizable(False, False)
-        frame = tk.Frame(o, padx=18, pady=12)
+        frame = tk.Frame(o, padx=24, pady=18)
         frame.pack()
         header = tk.Frame(frame)
         header.pack(fill="x")
@@ -854,9 +879,53 @@ def main():
             cfg["show_percent"] = percent_var.get()
             save_config(cfg)
 
+        def toggle_separate():
+            cfg["separate_same"] = separate_var.get()
+            save_config(cfg)
+
+        rows = []  # [device id, row widget], top to bottom
+        dragging = []  # the row being dragged, if any
+
+        def paint_row(line, color):
+            for widget in (line, *line.winfo_children()):
+                widget.config(bg=color)
+
+        def start_drag(row):
+            dragging[:] = [row]
+            paint_row(row[1], "#cce4f7")
+
+        def drag(e):
+            if not dragging:
+                return
+            row = dragging[0]
+            # new position: how many of the other rows are above the pointer
+            index = sum(e.y_root > other.winfo_rooty() + other.winfo_height() // 2
+                        for _, other in (r for r in rows if r is not row))
+            if index != rows.index(row):
+                rows.remove(row)
+                rows.insert(index, row)
+                for _, line in rows:
+                    line.pack_forget()
+                for _, line in rows:
+                    line.pack(fill="x", pady=1)
+                items_list.update_idletasks()
+
+        def drop(_):
+            if not dragging:
+                return
+            device_id, line = dragging.pop()
+            paint_row(line, window_color)
+            index = [r[0] for r in rows].index(device_id)
+            place_device(cfg, state["devices"], device_id, index)
+            save_config(cfg)
+
+        tk.Frame(frame, height=1, bg="#cccccc").pack(fill="x", pady=(14, 12))
         percent_var = tk.BooleanVar(o, cfg["show_percent"])
         tk.Checkbutton(frame, text=t("show_percent"), variable=percent_var,
                        command=toggle_percent).pack(anchor="w")
+        separate_var = tk.BooleanVar(o, cfg["separate_same"])
+        tk.Checkbutton(frame, text=t("separate_same"), variable=separate_var,
+                       command=toggle_separate).pack(anchor="w", pady=(6, 0))
 
         def place_above():
             o.update_idletasks()
@@ -868,14 +937,29 @@ def main():
         def fill_list(previous=None):
             if not o.winfo_exists():
                 return
-            current = [(e[1], e[3], visible(cfg, e)) for e in state["devices"]]
-            if current != previous:  # something was plugged or unplugged
+            current = [(e[1], e[3], visible(cfg, e)) for e in ordered(cfg, state["devices"])]
+            # order alone does not rebuild: dragging already moved the rows
+            if dragging:
+                current = previous
+            elif previous is None or sorted(current) != sorted(previous):  # plugged or unplugged
                 for child in items_list.winfo_children():
                     child.destroy()
+                rows.clear()
                 for name, device_id, checked in current:
                     v = tk.BooleanVar(o, checked)
-                    tk.Checkbutton(items_list, text=name, variable=v,
-                                   command=lambda i=device_id, v=v: toggle_device(i, v)).pack(anchor="w")
+                    line = tk.Frame(items_list)
+                    line.pack(fill="x", pady=1)
+                    row = [device_id, line]
+                    rows.append(row)
+                    handle = tk.Label(line, text="\u2261", font=("Segoe UI", 13),
+                                      fg="#666666", cursor="fleur", padx=4)
+                    handle.pack(side="left")
+                    handle.bind("<ButtonPress-1>", lambda _, r=row: start_drag(r))
+                    handle.bind("<B1-Motion>", drag)
+                    handle.bind("<ButtonRelease-1>", drop)
+                    tk.Checkbutton(line, text=name, variable=v,
+                                   command=lambda i=device_id, v=v: toggle_device(i, v)).pack(
+                                       side="left", padx=(4, 0))
                 if not current:
                     tk.Label(items_list, text=t("none_found")).pack(anchor="w")
                 place_above()
@@ -1026,7 +1110,8 @@ def main():
         tk.Button(buttons, text=t("cancel"), command=u.destroy, padx=12).pack(side="right", padx=8)
         tk.Button(buttons, text=t("never"), command=never, relief="flat", bd=0).pack(side="left")
         u.update_idletasks()
-        x = max(0, window.winfo_x() + window.winfo_width() - u.winfo_reqwidth())
+        # to the left of where the other windows open (340 px leaves them free)
+        x = max(0, window.winfo_x() + window.winfo_width() - 340 - u.winfo_reqwidth())
         y = max(0, window.winfo_y() - u.winfo_reqheight() - 45)
         u.geometry(f"+{x}+{y}")
 

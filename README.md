@@ -73,7 +73,7 @@ from its use, to the extent permitted by law.
 
 ## Credits
 - [MchoseBatteryTray](https://github.com/HifumiDaisuki01/MchoseBatteryTray) (MIT): MCHOSE
-- [OpenRazer](https://github.com/openrazer/openrazer): battery protocol for the mice
+- [OpenRazer](https://github.com/openrazer/openrazer): mouse battery protocol
 - [HeadsetControl](https://github.com/Sapd/HeadsetControl) and its
   [issue #486](https://github.com/Sapd/HeadsetControl/issues/486): headset protocol
 
