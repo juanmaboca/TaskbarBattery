@@ -2,3 +2,4 @@ runtime/
 *.exe
 *.zip
 __pycache__/
+local/
