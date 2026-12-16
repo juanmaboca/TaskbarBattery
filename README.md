@@ -38,7 +38,7 @@ You do not need to install Python.
 ## Compatibility
 Each manufacturer reports the battery in a different way, and this app has not been tested with many peripheral brands. If you cannot see the battery of a particular brand, feel free to leave a comment or issue.
 
-Tested with HyperX headsets and Razer and MCHOSE mice. [See the full list](COMPATIBILITY.md).
+Tested with HyperX, Razer and MCHOSE. [See the full list](COMPATIBILITY.md).
 
 Two devices of the exact same model appear as one.
 

@@ -38,7 +38,7 @@ Il n'est pas nécessaire d'installer Python.
 ## Compatibilité
 Chaque fabricant communique la batterie différemment et cette application n'a pas été testée avec beaucoup de marques. Si la batterie d'une marque ne s'affiche pas, n'hésitez pas à laisser un commentaire ou un ticket.
 
-Testé avec des casques HyperX et des souris Razer et MCHOSE. [Voir la liste complète](COMPATIBILITY.md).
+Testé avec HyperX, Razer et MCHOSE. [Voir la liste complète](COMPATIBILITY.md).
 
 Deux appareils exactement du même modèle apparaissent comme un seul.
 

@@ -38,7 +38,7 @@ Não é necessário instalar o Python.
 ## Compatibilidade
 Cada fabricante comunica a bateria de forma diferente e esta aplicação não foi testada com muitas marcas. Se não conseguir ver a bateria de uma marca específica, deixe um comentário ou um issue.
 
-Testado com auscultadores HyperX e ratos Razer e MCHOSE. [Ver a lista completa](COMPATIBILITY.md).
+Testado com HyperX, Razer e MCHOSE. [Ver a lista completa](COMPATIBILITY.md).
 
 Dois dispositivos exatamente do mesmo modelo aparecem como um só.
 
