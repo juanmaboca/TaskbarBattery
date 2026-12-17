@@ -13,6 +13,7 @@ if _os.path.isdir(_os.path.join(_base, "Library", "bin")):  # Python bundled wit
     _os.environ["TCL_LIBRARY"] = _os.path.join(_base, "Library", "lib", "tcl8.6")
     _os.environ["TK_LIBRARY"] = _os.path.join(_base, "Library", "lib", "tk8.6")
 import ctypes
+import ctypes.wintypes
 import hashlib
 import json
 import os
@@ -604,6 +605,92 @@ def taskbar_rects():
     return r1, r2
 
 
+class _Guid(ctypes.Structure):
+    _fields_ = [("a", ctypes.c_ulong), ("b", ctypes.c_ushort), ("c", ctypes.c_ushort),
+                ("d", ctypes.c_ubyte * 8)]
+
+
+class _Variant(ctypes.Structure):
+    _fields_ = [("vt", ctypes.c_ushort), ("r1", ctypes.c_ushort), ("r2", ctypes.c_ushort),
+                ("r3", ctypes.c_ushort), ("value", ctypes.c_void_p), ("extra", ctypes.c_void_p)]
+
+
+def _guid(text):
+    g = _Guid()
+    ctypes.oledll.ole32.CLSIDFromString(text, ctypes.byref(g))
+    return g
+
+
+def _method(obj, index, *argtypes):
+    """Method number `index` of a COM object, called through its table of methods."""
+    table = ctypes.cast(ctypes.c_void_p(obj), ctypes.POINTER(ctypes.c_void_p))[0]
+    address = ctypes.cast(ctypes.c_void_p(table), ctypes.POINTER(ctypes.c_void_p))[index]
+    return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *argtypes)(address)
+
+
+def _release(obj):
+    if obj:
+        _method(obj, 2)(obj)
+
+
+_automation = {}  # the Windows UI Automation object and the condition, created once per thread
+
+
+def widgets_button_enabled():
+    """True if the Widgets button is switched on in the Windows taskbar settings."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced") as k:
+            return winreg.QueryValueEx(k, "TaskbarDa")[0] == 1
+    except (ImportError, OSError):
+        return False
+
+
+def widgets_button_span():
+    """(left, right) of the Widgets button of the taskbar, or None if it is not found.
+    The button sits next to the tray and grows with its content, so the block has to move."""
+    if not widgets_button_enabled():
+        return None
+    ole, user = ctypes.windll.ole32, ctypes.windll.user32
+    if not _automation:
+        ole.CoInitializeEx(None, 0)
+        auto = ctypes.c_void_p()
+        if ole.CoCreateInstance(ctypes.byref(_guid("{FF48DBA4-60EF-4201-AA87-54103EEF594E}")), None, 1,
+                                ctypes.byref(_guid("{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}")),
+                                ctypes.byref(auto)) < 0:
+            return None
+        text = ctypes.windll.oleaut32.SysAllocString
+        text.restype = ctypes.c_void_p
+        condition = ctypes.c_void_p()
+        # 30011 = the AutomationId property
+        if _method(auto.value, 23, ctypes.c_int, _Variant, ctypes.POINTER(ctypes.c_void_p))(
+                auto.value, 30011, _Variant(8, 0, 0, 0, text("WidgetsButton"), 0),
+                ctypes.byref(condition)) < 0:
+            return None
+        _automation.update(auto=auto.value, condition=condition.value)
+    bar = user.FindWindowW("Shell_TrayWnd", None)
+    root, found = ctypes.c_void_p(), ctypes.c_void_p()
+    span = None
+    try:
+        if _method(_automation["auto"], 6, ctypes.wintypes.HWND, ctypes.POINTER(ctypes.c_void_p))(
+                _automation["auto"], bar, ctypes.byref(root)) >= 0 and root.value:
+            # 4 = look in all the descendants
+            _method(root.value, 5, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(
+                root.value, 4, _automation["condition"], ctypes.byref(found))
+            if found.value:
+                r = ctypes.wintypes.RECT()
+                _method(found.value, 43, ctypes.POINTER(ctypes.wintypes.RECT))(
+                    found.value, ctypes.byref(r))
+                span = (r.left, r.right)
+    finally:
+        _release(found.value)
+        _release(root.value)
+    return span
+
+
 def is_fullscreen(own):
     u = ctypes.windll.user32
     v = u.GetForegroundWindow()
@@ -615,6 +702,20 @@ def is_fullscreen(own):
     u.GetWindowRect(v, ctypes.byref(r))
     return (r.left <= 0 and r.top <= 0 and r.right >= u.GetSystemMetrics(0)
             and r.bottom >= u.GetSystemMetrics(1))
+
+
+def fullscreen_app_running():
+    """True when Windows reports an app in full screen (a game, a presentation).
+    It covers exclusive full screen, which the size of the window alone cannot show."""
+    if sys.platform != "win32":
+        return False
+    state = ctypes.c_int()
+    try:
+        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:
+            return False
+    except (OSError, AttributeError):
+        return False
+    return state.value in (2, 3, 4)  # busy (full screen app), Direct3D full screen, presentation
 
 
 SCALE = 4  # draw big, then shrink to smooth the edges
@@ -1008,7 +1109,8 @@ def main():
     hit_window.attributes("-topmost", True)
     hit_window.attributes("-alpha", 0.01)
     state = {"width": 200, "texts": {}, "background": None, "painted": None,
-              "devices": [], "tooltip": None, "pending": None, "hover": None, "options": None}
+              "devices": [], "tooltip": None, "pending": None, "hover": None, "options": None,
+              "widgets": None, "hidden": False}
     wake = threading.Event()
     current_language = cfg.get("language") or default_language()
     if current_language not in LANGUAGES:
@@ -1036,6 +1138,23 @@ def main():
                 extras["bluetooth"] = read_bluetooth()
                 last_bt = time.time()
             wake_extras.wait(10)
+
+    def read_widgets_loop():  # where the Widgets button is, so the block does not cover it
+        misses = 0
+        while True:
+            try:
+                span = None if state["hidden"] else widgets_button_span()
+            except (OSError, ValueError, TypeError, AttributeError):
+                span = None
+            if span:
+                state["widgets"], misses = span, 0
+            else:
+                misses += 1
+                # Windows hides the button from the automation for a while when its content
+                # changes: the last place is kept, unless the button was switched off
+                if misses >= 10 or not widgets_button_enabled():
+                    state["widgets"] = None
+            time.sleep(2)
 
     def hide_tooltip():
         if state["pending"]:
@@ -1417,18 +1536,24 @@ def main():
     def position():
         bar, tray = taskbar_rects()
         # +3: gap to the ^ arrow (higher = closer); right edge is fixed, block grows leftwards
-        x = tray.left - state["width"] + 3
+        edge = tray.left
+        widgets = state["widgets"]
+        if widgets and tray.left - 40 <= widgets[1] <= tray.left + 5:  # the button next to the tray
+            edge = min(edge, widgets[0])
+        x = edge - state["width"] + 3
         y = bar.top + (bar.bottom - bar.top - 32) // 2
         window.geometry(f"{state['width']}x32+{x}+{y}")
         hit_window.geometry(f"{state['width'] - 4}x32+{x}+{y}")
 
     def keep_on_top():
         own = ctypes.windll.user32.GetAncestor(window.winfo_id(), 2)
-        if is_fullscreen(own) and not state["settings_open"]():
+        if (is_fullscreen(own) or fullscreen_app_running()) and not state["settings_open"]():
+            state["hidden"] = True
             window.withdraw()
             hit_window.withdraw()
             hide_tooltip()
         else:
+            state["hidden"] = False
             window.deiconify()
             position()
             window.lift()
@@ -1459,6 +1584,8 @@ def main():
     hit_window.bind("<Button-3>", open_menu)
     threading.Thread(target=read_loop, daemon=True).start()
     threading.Thread(target=read_extras_loop, daemon=True).start()
+    if windows:
+        threading.Thread(target=read_widgets_loop, daemon=True).start()
     refresh()
     window.after(3000, check_at_start)
     # later, so an installer that has just updated the app has already exited
