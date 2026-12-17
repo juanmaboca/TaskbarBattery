@@ -1563,6 +1563,17 @@ def main():
                 state["tooltip"].lift()
         window.after(500, keep_on_top)
 
+    def raise_block():
+        """The taskbar rises over the block when it gets the focus (a click on the clock or the
+        network icon, a right click). Put it back on top at once, without taking the focus."""
+        if not state["hidden"]:
+            for w in (window, hit_window):
+                handle = ctypes.windll.user32.GetAncestor(w.winfo_id(), 2)
+                # -1 = always on top; 0x13 = do not move, do not resize, do not activate
+                ctypes.windll.user32.SetWindowPos(ctypes.c_void_p(handle), ctypes.c_void_p(-1),
+                                                  0, 0, 0, 0, 0x13)
+        window.after(100, raise_block)
+
     state["settings_open"] = lambda: any(bool(state.get(k) and state[k].winfo_exists())
                                          for k in ("options", "update"))
     menu = tk.Menu(window, tearoff=0)
@@ -1592,6 +1603,7 @@ def main():
     window.after(30000, lambda: threading.Thread(target=delete_downloads, daemon=True).start())
     if windows:
         keep_on_top()
+        raise_block()
     else:
         window.geometry("+100+200")
         hit_window.geometry("200x32+100+200")
